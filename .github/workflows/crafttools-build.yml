@@ -1,0 +1,195 @@
+# CraftTools: the audited build of GridCraft. Windows: MSI + portable zip. Linux: AppImage, .deb,
+# .rpm, .tar.gz. All unsigned.
+#
+# - Code: this repository (quackez-dev/gridcraft), branch main = audited upstream tag + CraftTools patches.
+# - Git dependencies (Cargo.lock) and craft-fonts: the private quackez-dev mirrors, at the audited
+#   commits (CraftTools/audits/gridcraft). Every github.com/storytold/ URL is rewritten to
+#   github.com/quackez-dev/, so nothing is fetched from storytold.
+# - crates.io: Cargo.lock checksums (`--locked`).
+# - Actions: only GitHub's own, pinned by commit SHA. No upstream workflow, no secret besides
+#   MIRRORS_TOKEN (read-only on the mirrors), which is removed before any build script runs.
+# - The build runs offline (`--offline`). On Linux it also runs in a network namespace with no
+#   network at all.
+name: CraftTools build
+
+on:
+  workflow_dispatch:
+  push:
+    tags: ['crafttools-v*']
+
+permissions:
+  contents: read
+
+env:
+  # Audited revision (CraftTools/audits/gridcraft/README.md).
+  CRAFT_FONTS_REV: b076417b5880bd4154bd22f00695b1d28c6bea83
+  RUST_TOOLCHAIN: 1.95.0
+  NFPM_VERSION: 2.48.0
+  NFPM_SHA256: 787af76e172dd5fc7cedf4d7c5a090a2f62be9001557a4db1103e270f90ddefd
+  # Release input: the craft-fonts fallback fonts are required.
+  CRAFT_FONTS_REQUIRED: '1'
+  GRIDCRAFT_BUILD_SHA: ${{ github.sha }}
+  CARGO_NET_GIT_FETCH_WITH_CLI: 'true'
+  GIT_LFS_SKIP_SMUDGE: '1'
+  CARGO_TERM_COLOR: never
+
+jobs:
+  build:
+    name: build (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2025, ubuntu-22.04]
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Check out GridCraft
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: gridcraft
+          persist-credentials: false
+          lfs: false
+
+      - name: Check out craft-fonts (mirror)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: quackez-dev/craft-fonts
+          ref: ${{ env.CRAFT_FONTS_REV }}
+          token: ${{ secrets.MIRRORS_TOKEN }}
+          path: craft-fonts
+          persist-credentials: false
+          lfs: false
+
+      - name: Check the audited inputs
+        run: |
+          set -euo pipefail
+          test "$(git -C craft-fonts rev-parse HEAD)" = "$CRAFT_FONTS_REV"
+          # The fonts build script embeds every manifest path: relative paths inside craft-fonts only.
+          if awk 'BEGIN { FS = " [|] " } !/^[[:space:]]*(#|$)/ { print $3 }' craft-fonts/fonts/*manifest.txt \
+              | grep -E '^/|^[A-Za-z]:|(^|/)\.\.(/|$)'; then
+            echo "::error::craft-fonts manifest has a path outside the checkout"; exit 1
+          fi
+          # Fonts: the bytes the manifest pins (the build script itself does not check them).
+          awk 'BEGIN { FS = " [|] " } !/^[[:space:]]*(#|$)/ { print $7 "  " $3 }' craft-fonts/fonts/*manifest.txt \
+            | (cd craft-fonts && sha256sum -c --quiet -)
+          echo "CRAFT_FONTS_DIR=$GITHUB_WORKSPACE/craft-fonts" >> "$GITHUB_ENV"
+          echo "GRIDCRAFT_BUILD_DATE=$(date -u +%Y-%m-%d)" >> "$GITHUB_ENV"
+
+      - name: Install Rust ${{ env.RUST_TOOLCHAIN }}
+        run: |
+          rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal
+          rustup default "$RUST_TOOLCHAIN"
+          rustc --version
+
+      - name: Install Linux build dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            pkg-config libxkbcommon-dev libwayland-dev libx11-dev libxcursor-dev libxrandr-dev \
+            libxi-dev libgtk-3-dev libfontconfig1-dev libfreetype-dev desktop-file-utils
+
+      - name: Fetch dependencies from the mirrors
+        working-directory: gridcraft
+        env:
+          MIRRORS_TOKEN: ${{ secrets.MIRRORS_TOKEN }}
+        run: |
+          set -euo pipefail
+          # No credential helper may keep the token (Git Credential Manager on Windows runners).
+          git config --global credential.helper ""
+          section="url.https://x-access-token:${MIRRORS_TOKEN}@github.com/quackez-dev/"
+          trap 'git config --global --remove-section "$section" || true' EXIT
+          git config --global "$section.insteadOf" "https://github.com/storytold/"
+          cargo fetch --locked
+
+      - name: Check that the token is gone
+        run: |
+          if git config --global --get-regexp '^url\.' || grep -rqs "x-access-token" ~/.cargo/git/db/*/config; then
+            echo "::error::the mirrors token is still configured"; exit 1
+          fi
+
+      - name: Build (Linux, no network)
+        if: runner.os == 'Linux'
+        working-directory: gridcraft
+        run: |
+          unshare --net --map-root-user -- \
+            cargo build --release --locked --offline -p gridcraft -p gridcraft-cli
+
+      - name: Build (Windows, offline)
+        if: runner.os == 'Windows'
+        working-directory: gridcraft
+        env:
+          CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS: -C target-feature=+crt-static
+          GRIDCRAFT_REQUIRE_WINRES: '1'
+        run: cargo build --release --locked --offline -p gridcraft -p gridcraft-cli --target x86_64-pc-windows-msvc
+
+      - name: Check that no build script fetched a binary
+        run: |
+          if find gridcraft/target -path '*/build/*' -iname '*pdfium*' | grep .; then
+            echo "::error::a build script downloaded PDFium"; exit 1
+          fi
+
+      - name: Install WiX 5.0.2
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: dotnet tool install --global wix --version 5.0.2
+
+      - name: Package (Windows, unsigned)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        working-directory: gridcraft
+        env:
+          DIST: ${{ github.workspace }}\dist
+        run: ./packaging/windows/package.ps1 -Arch x64 -SkipBuild
+
+      - name: Install nfpm ${{ env.NFPM_VERSION }}
+        if: runner.os == 'Linux'
+        run: |
+          set -euo pipefail
+          curl --proto '=https' -fsSL -o "$RUNNER_TEMP/nfpm.deb" \
+            "https://github.com/goreleaser/nfpm/releases/download/v$NFPM_VERSION/nfpm_${NFPM_VERSION}_amd64.deb"
+          echo "$NFPM_SHA256  $RUNNER_TEMP/nfpm.deb" | sha256sum -c -
+          sudo dpkg -i "$RUNNER_TEMP/nfpm.deb"
+
+      - name: Package (Linux)
+        if: runner.os == 'Linux'
+        working-directory: gridcraft
+        env:
+          DIST: ${{ github.workspace }}/dist
+          GRIDCRAFT_MAINTAINER: CraftTools build <noreply@github.com>
+        run: packaging/linux/package.sh --skip-build --formats "appimage deb rpm tar"
+
+      - name: Checksums
+        working-directory: dist
+        run: |
+          rm -f ./*.zsync
+          sha256sum -- * > "SHA256SUMS-${{ runner.os }}.txt"
+          cat "SHA256SUMS-${{ runner.os }}.txt"
+
+      - name: Upload
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: gridcraft-${{ runner.os }}
+          path: dist/*
+          if-no-files-found: error
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/crafttools-v')
+    needs: build
+    runs-on: ubuntu-22.04
+    permissions:
+      contents: write
+      actions: read
+    steps:
+      - name: Publish the release (private repository)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          gh run download "${{ github.run_id }}" -R "${{ github.repository }}" -D dist
+          gh release create "$TAG" -R "${{ github.repository }}" --title "GridCraft $TAG (CraftTools)" \
+            --notes "Audited build of GridCraft (commit ${{ github.sha }}). Unsigned. Audit: CraftTools/audits/gridcraft." \
+            dist/*/*

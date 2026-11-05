@@ -25,12 +25,12 @@ impl Default for Runtime {
     }
 }
 
-/// Ask for a check; the next frame's `tick` starts it. A manual one reports every outcome.
+/// CraftTools: this audited build never asks GitHub for a release nor installs one; its updates
+/// come from the private mirror after review. `startup` and `manual` stay false, so `tick` starts
+/// no check; Help ▸ Check for Updates… says so.
 pub(crate) fn start(app: &mut SheetApp, manual: bool) {
     if manual {
-        app.updates_rt.manual = true;
-    } else {
-        app.updates_rt.startup = true;
+        app.message = Some(("GridCraft".into(), "Update checks are turned off in this build (CraftTools).".into()));
     }
 }
 
@@ -64,7 +64,8 @@ pub(crate) fn show(app: &mut SheetApp, ctx: &egui::Context) {
     let clean = !app.session.documents().iter().any(|d| d.is_dirty());
     // Answered before the dialog is kept open below, so a dismissed outcome does not open again at once.
     match app.framework_dialogs.take::<UpdateCheckDialog>() {
-        Some(DialogResult::Ok(CheckChoice::CheckNow | CheckChoice::CheckAgain)) => app.updates_rt.manual = true,
+        // CraftTools: no update check (see `start`); Check Now and Check Again do nothing.
+        Some(DialogResult::Ok(CheckChoice::CheckNow | CheckChoice::CheckAgain)) => {}
         // The next `run` asks the window to close once nothing is unsaved.
         Some(DialogResult::Ok(CheckChoice::RestartToUpdate)) => app.updates_rt.updater.restart_to_update(),
         Some(DialogResult::Ok(CheckChoice::Update)) => {
