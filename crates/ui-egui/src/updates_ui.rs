@@ -25,12 +25,12 @@ impl Default for Runtime {
     }
 }
 
-/// Ask for a check; the next frame's `tick` starts it. A manual one reports every outcome.
+/// CraftTools: this audited build never asks GitHub for a release nor installs one; its updates
+/// come from the private mirror after review. `startup` and `manual` stay false, so `tick` starts
+/// no check; Help ▸ Check for Updates… says so.
 pub(crate) fn start(app: &mut SheetApp, manual: bool) {
     if manual {
-        app.updates_rt.manual = true;
-    } else {
-        app.updates_rt.startup = true;
+        app.message = Some(("GridCraft".into(), "Update checks are turned off in this build (CraftTools).".into()));
     }
 }
 
@@ -70,7 +70,8 @@ pub(crate) fn show(app: &mut SheetApp, ctx: &egui::Context) {
                 rt.updater.dismiss_status();
                 rt.result_open = false;
             }
-            CheckResultResponse::CheckAgain => rt.updater.check_now(ctx),
+            // CraftTools: no update check (see `start`).
+            CheckResultResponse::CheckAgain => {}
             CheckResultResponse::None => {}
         }
     }
