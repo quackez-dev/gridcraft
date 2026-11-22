@@ -10,6 +10,9 @@
 #   MIRRORS_TOKEN (read-only on the mirrors), which is removed before any build script runs.
 # - The build runs offline (`--offline`). On Linux it also runs in a network namespace with no
 #   network at all.
+# - No release and no write token: the files are a one-day workflow artifact (this repository is
+#   public, so anyone signed in to GitHub can download it while it exists). CraftTools fetches them
+#   to the PC right after the build, checks the SHA-256 sums, then deletes the artifact.
 name: CraftTools build
 
 on:
@@ -174,22 +177,5 @@ jobs:
           name: gridcraft-${{ runner.os }}
           path: dist/*
           if-no-files-found: error
-
-  release:
-    if: startsWith(github.ref, 'refs/tags/crafttools-v')
-    needs: build
-    runs-on: ubuntu-22.04
-    permissions:
-      contents: write
-      actions: read
-    steps:
-      - name: Publish the release (private repository)
-        env:
-          GH_TOKEN: ${{ github.token }}
-          TAG: ${{ github.ref_name }}
-        run: |
-          set -euo pipefail
-          gh run download "${{ github.run_id }}" -R "${{ github.repository }}" -D dist
-          gh release create "$TAG" -R "${{ github.repository }}" --title "GridCraft $TAG (CraftTools)" \
-            --notes "Audited build of GridCraft (commit ${{ github.sha }}). Unsigned. Audit: CraftTools/audits/gridcraft." \
-            dist/*/*
+          # CraftTools: fetched to the PC right after the build, then deleted; never a release.
+          retention-days: 1
