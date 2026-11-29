@@ -31,6 +31,8 @@ env:
   NFPM_SHA256: 787af76e172dd5fc7cedf4d7c5a090a2f62be9001557a4db1103e270f90ddefd
   # Release input: the craft-fonts fallback fonts are required.
   CRAFT_FONTS_REQUIRED: '1'
+  # The stable app only (since v0.20.0 a build-time switch can make a Launcher nightly instead).
+  GRIDCRAFT_BUILD_CHANNEL: stable
   GRIDCRAFT_BUILD_SHA: ${{ github.sha }}
   CARGO_NET_GIT_FETCH_WITH_CLI: 'true'
   GIT_LFS_SKIP_SMUDGE: '1'
@@ -132,6 +134,12 @@ jobs:
         run: |
           if find gridcraft/target -path '*/build/*' -iname '*pdfium*' | grep .; then
             echo "::error::a build script downloaded PDFium"; exit 1
+          fi
+          # craft-platform's `screen` feature (screen capture) is for the web build only: none of
+          # its crates may be compiled for the desktop app (CraftTools audit of v0.20.0).
+          if find gridcraft/target -path '*/release/.fingerprint/*' -type d \
+              | grep -E '/(xcap|pipewire|libspa|bindgen|clang-sys)-[0-9a-f]+$'; then
+            echo "::error::the screen-capture stack was compiled"; exit 1
           fi
 
       - name: Install WiX 5.0.2

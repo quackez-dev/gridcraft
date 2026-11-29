@@ -21,7 +21,10 @@ pub(crate) struct Runtime {
 
 impl Default for Runtime {
     fn default() -> Self {
-        Self { updater: Updater::new(&crate::UPDATE_APP, VERSION), startup: false, manual: false }
+        // CraftTools: the release source never touches the network; a check that started anyway
+        // would find no release.
+        let none: craft_update::updater::CheckSource = std::sync::Arc::new(|| Ok(None));
+        Self { updater: Updater::new(&crate::UPDATE_APP, VERSION).with_source(none), startup: false, manual: false }
     }
 }
 
@@ -68,10 +71,8 @@ pub(crate) fn show(app: &mut SheetApp, ctx: &egui::Context) {
         Some(DialogResult::Ok(CheckChoice::CheckNow | CheckChoice::CheckAgain)) => {}
         // The next `run` asks the window to close once nothing is unsaved.
         Some(DialogResult::Ok(CheckChoice::RestartToUpdate)) => app.updates_rt.updater.restart_to_update(),
-        Some(DialogResult::Ok(CheckChoice::Update)) => {
-            app.updates_rt.updater.request_install(clean);
-        }
-        Some(DialogResult::Ok(CheckChoice::Download)) => open_url(app, &crate::UPDATE_APP.releases_url()),
+        // CraftTools: never install a storytold release nor open its download page.
+        Some(DialogResult::Ok(CheckChoice::Update | CheckChoice::Download)) => {}
         // Closing the dialog dismisses the outcome it showed.
         Some(_) => app.updates_rt.updater.dismiss_status(),
         None => {}
