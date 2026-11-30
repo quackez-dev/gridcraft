@@ -340,6 +340,11 @@ pub fn apply(ctx: &egui::Context, dark: bool) {
         let dark = theme == egui::Theme::Dark;
         let t = if dark { Tokens::dark() } else { Tokens::light() };
         let mut v = if dark { Visuals::dark() } else { Visuals::light() };
+        // CraftTools GC-U1: the font atlas keeps raw glyph coverage in both themes; the renderer
+        // thickens light text only (egui-wgpu `font_coverage`), so dark text on the cells stays
+        // thin. Glyphs sit on whole pixels (no sub-pixel binning), which keeps them sharp.
+        v.text_options.color_transfer_function = egui::epaint::FontColorTransferFunction::Off;
+        v.text_options.subpixel_binning = false;
         v.panel_fill = t.window;
         v.window_fill = t.menu_bg;
         v.extreme_bg_color = t.input_bg;
