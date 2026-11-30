@@ -188,6 +188,36 @@ jobs:
           # CraftTools: fetched to the PC right after the build, then deleted; never a release.
           retention-days: 1
 
+      # CraftTools: the sample workbook drawn offscreen by the window's code (wgpu on WARP,
+      # DirectX 12's software renderer), dark and light, to check the text rendering before the
+      # installer is used. Never part of the installers; fetched to the PC, looked at, deleted.
+      - name: Preview (Windows, offline)
+        if: runner.os == 'Windows'
+        continue-on-error: true
+        working-directory: gridcraft
+        env:
+          CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS: -C target-feature=+crt-static
+        run: |
+          set -euo pipefail
+          mkdir -p ../preview
+          snapshot() {
+            cargo run --release --locked --offline --target x86_64-pc-windows-msvc \
+              -p gridcraft-ui-egui --example snapshot -- --sample sales --size 1280x720 "$@"
+          }
+          snapshot --scale 1 --dark ../preview/sales-dark-100.png
+          snapshot --scale 1 ../preview/sales-light-100.png
+          snapshot --scale 1.5 --dark ../preview/sales-dark-150.png
+
+      - name: Upload preview
+        if: runner.os == 'Windows'
+        continue-on-error: true
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: gridcraft-preview
+          path: preview/*
+          if-no-files-found: error
+          retention-days: 1
+
   # CraftTools: the unit tests of the crates our patches change (model, xlsx, engine, chart and the
   # window's), on Linux, offline and with no network, beside the build: a failure here does not
   # stop the installers, but the run fails and the report says so. Same inputs as the build.
