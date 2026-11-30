@@ -1039,18 +1039,32 @@ pub enum ControlKind {
     Button,
     Slider,
     Spin,
+    /// CraftTools GC-U2: a check box that writes TRUE or FALSE to its linked cell.
+    CheckBox,
 }
 
 impl ControlKind {
-    /// The kind's name in the window: Button, Slider, Spin Button.
+    /// The kind's name in the window: Button, Slider, Spin Button, Check Box.
     pub fn label(self) -> &'static str {
         match self {
             ControlKind::Button => "Button",
             ControlKind::Slider => "Slider",
             ControlKind::Spin => "Spin Button",
+            ControlKind::CheckBox => "Check Box",
         }
     }
+
+    /// Whether the control holds a number from min to max (a slider or a spin button).
+    pub fn is_number(self) -> bool {
+        matches!(self, ControlKind::Slider | ControlKind::Spin)
+    }
 }
+
+/// CraftTools GC-U2: a check box's states, held in [`FormControl::value`]. A checked box writes
+/// TRUE to its linked cell, an unchecked one FALSE, a mixed one `#N/A`.
+pub const CHECK_UNCHECKED: u32 = 0;
+pub const CHECK_CHECKED: u32 = 1;
+pub const CHECK_MIXED: u32 = 2;
 
 /// The largest value a slider or spin button takes (Excel's scroll bar limit). Values are whole
 /// numbers from 0 to this.
@@ -1087,7 +1101,7 @@ pub enum MacroInput {
     Fixed(String),
 }
 
-/// A form control (button, slider, spin button) floating over the sheet.
+/// A form control (button, slider, spin button, check box) floating over the sheet.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct FormControl {
@@ -1096,12 +1110,13 @@ pub struct FormControl {
     pub anchor: Anchor,
     /// The name shown in the Selection Pane (`Button 3`); empty means the kind and id.
     pub name: String,
-    /// The caption of a button.
+    /// The caption of a button or a check box.
     pub text: String,
     /// The linked cell as reference text: `$B$2` on the control's own sheet, or `Sheet2!$B$2`.
     /// Structural edits rewrite it like a formula reference.
     pub link: Option<String>,
-    /// The current value of a slider or spin button (the linked cell holds it too).
+    /// The current value of a slider or spin button (the linked cell holds it too); a check box's
+    /// state ([`CHECK_UNCHECKED`], [`CHECK_CHECKED`] or [`CHECK_MIXED`]).
     pub value: u32,
     pub min: u32,
     pub max: u32,
@@ -1150,7 +1165,7 @@ impl FormControl {
     /// Checks the numbers of a slider or spin button: 0 ≤ min < max ≤ 30000, 1 ≤ step ≤ max − min,
     /// and (sliders) page ≥ step. Each rule has its own message.
     pub fn check_numbers(&self) -> Result<(), String> {
-        if self.kind == ControlKind::Button {
+        if !self.kind.is_number() {
             return Ok(());
         }
         if self.max > CONTROL_MAX {

@@ -1,4 +1,5 @@
-//! Form controls on the sheet: drawing buttons, sliders and spin buttons, and working them with
+//! Form controls on the sheet: drawing buttons, sliders, spin buttons and check boxes (CraftTools
+//! GC-U2), and working them with
 //! the pointer and the keyboard. A click operates a control; Ctrl or Cmd+click, or a right-click,
 //! selects it instead (to move, resize or format it). Values change through `control.setValue`,
 //! and a whole drag or a held arrow is one undo step.
@@ -8,7 +9,7 @@
 
 use egui::epaint::PathShape;
 use egui::{Painter, Pos2, Rect, Stroke, StrokeKind, pos2, vec2};
-use gridcraft_engine::model::{ControlKind, FormControl, ObjKind, ObjRef, Sheet};
+use gridcraft_engine::model::{CHECK_CHECKED, CHECK_MIXED, CHECK_UNCHECKED, ControlKind, FormControl, ObjKind, ObjRef, Sheet};
 use serde_json::json;
 
 use crate::SheetApp;
@@ -32,6 +33,8 @@ pub enum Part {
     TrackBefore,
     /// The track on the maximum's side of the thumb (a page up).
     TrackAfter,
+    /// CraftTools GC-U2: anywhere on a check box (its box or its caption) toggles it.
+    Check,
 }
 
 /// A control being worked with the pointer.
@@ -91,6 +94,14 @@ pub fn spin_parts(r: Rect) -> (Rect, Rect) {
     }
 }
 
+/// CraftTools GC-U2: a check box's box: a square at the left of `r`, centred vertically, as
+/// Excel draws one at 100% (13 pixels), never larger than `r`.
+pub fn check_box_rect(r: Rect, z: f32) -> Rect {
+    let side = (13.0 * z).min(r.height()).min(r.width()).max(1.0);
+    let left = r.left() + (2.0 * z).min((r.width() - side).max(0.0));
+    Rect::from_min_size(pos2(left, r.center().y - side / 2.0), vec2(side, side))
+}
+
 /// A logical point `p` inside control rect `r`, as the control is drawn: on a right-to-left
 /// sheet the control moves as a whole without mirroring, so `p` is reflected within `r`.
 pub fn inner(geo: &Geo, r: Rect, p: Pos2) -> Pos2 {
@@ -104,6 +115,7 @@ pub fn part_at(r: Rect, c: &FormControl, z: f32, p: Pos2) -> Option<Part> {
     }
     Some(match c.kind {
         ControlKind::Button => Part::Button,
+        ControlKind::CheckBox => Part::Check,
         ControlKind::Spin => {
             let (up, _) = spin_parts(r);
             if up.contains(p) { Part::Up } else { Part::Down }
@@ -195,6 +207,38 @@ pub fn paint(p: &Painter, r: Rect, c: &FormControl, z: f32, look: Look) {
                 clip.add(PathShape::convex_polygon(tri, t.sheet_control_text, Stroke::NONE));
             }
         }
+        // CraftTools GC-U2: no frame or fill around a check box (as Excel's flat ones); the box,
+        // its mark, and the caption beside it.
+        ControlKind::CheckBox => {
+            let b = check_box_rect(r, z);
+            let fill = if look.pressed == Some(Part::Check) {
+                t.sheet_control_pressed
+            } else if look.hover == Some(Part::Check) {
+                t.sheet_control_hover
+            } else {
+                t.sheet_control_bg
+            };
+            clip.rect_filled(b, 0.0, fill);
+            clip.rect_stroke(b, 0.0, border, StrokeKind::Inside);
+            match c.value {
+                CHECK_CHECKED => {
+                    let (w, h) = (b.width(), b.height());
+                    let tick = vec![pos2(b.left() + w * 0.22, b.top() + h * 0.52), pos2(b.left() + w * 0.42, b.top() + h * 0.72), pos2(b.left() + w * 0.78, b.top() + h * 0.28)];
+                    clip.add(PathShape::line(tick, egui::epaint::PathStroke::new((1.6 * z).max(1.0), t.sheet_control_text)));
+                }
+                CHECK_MIXED => {
+                    clip.rect_filled(b.shrink(b.width() * 0.25), 0.0, t.sheet_control_border);
+                }
+                _ => {}
+            }
+            let text_left = b.right() + 4.0 * z;
+            let width = (r.right() - text_left).max(1.0);
+            if !c.text.is_empty() && width > 1.0 {
+                let g = clip.layout(c.text.clone(), theme::ui_font(14.0 * z), t.sheet_control_text, width);
+                let at = pos2(text_left, r.center().y - g.size().y / 2.0);
+                clip.with_clip_rect(r.intersect(clip.clip_rect())).galley(at, g, t.sheet_control_text);
+            }
+        }
     }
     if look.focused {
         p.rect_stroke(r.expand(2.0), 3.0 * z, Stroke::new(2.0, t.sheet_focus), StrokeKind::Outside);
@@ -241,11 +285,21 @@ impl SheetApp {
     /// when `page` is set.
     pub fn control_nudge(&mut self, id: u32, steps: i64, page: bool) -> bool {
         let Some(c) = self.session.active().and_then(|d| d.wb.active()).and_then(|sh| find(sh, id)).cloned() else { return false };
-        if c.kind == ControlKind::Button {
+        if !c.kind.is_number() {
             return false;
         }
         let by = if page && c.kind == ControlKind::Slider { c.page } else { c.step } as f64;
         self.control_set(id, c.value as f64 + steps as f64 * by)
+    }
+
+    /// CraftTools GC-U2: checks an unchecked (or mixed) check box and unchecks a checked one.
+    pub fn control_toggle(&mut self, id: u32) -> bool {
+        let Some(c) = self.session.active().and_then(|d| d.wb.active()).and_then(|sh| find(sh, id)).cloned() else { return false };
+        if c.kind != ControlKind::CheckBox {
+            return false;
+        }
+        let next = if c.value == CHECK_CHECKED { CHECK_UNCHECKED } else { CHECK_CHECKED };
+        self.control_set(id, f64::from(next))
     }
 
     /// Runs a button's action. Questions (approve it, make room for a macro's output) become a
@@ -282,7 +336,7 @@ pub fn interact(app: &mut SheetApp, ctx: &egui::Context, resp: &egui::Response, 
                         }
                     }
                 }
-                Part::Button => {}
+                Part::Button | Part::Check => {}
                 part => {
                     // Held arrows and track repeat while the pointer stays on them.
                     let over = pos.and_then(|p| part_at(r, &c, geo.z, inner(geo, r, p))) == Some(part);
@@ -297,10 +351,14 @@ pub fn interact(app: &mut SheetApp, ctx: &egui::Context, resp: &egui::Response, 
             }
             return true;
         }
-        // Released: a button runs when the pointer is still on it.
+        // Released: a button runs, and a check box toggles (CraftTools GC-U2), when the pointer is
+        // still on it.
         app.grid.control = None;
         if g.part == Part::Button && pos.is_some_and(|p| r.contains(p)) {
             app.press_button(c.id);
+        }
+        if g.part == Part::Check && pos.is_some_and(|p| r.contains(p)) {
+            app.control_toggle(c.id);
         }
         resp.request_focus();
         return true;
@@ -339,7 +397,7 @@ pub fn interact(app: &mut SheetApp, ctx: &egui::Context, resp: &egui::Response, 
         0.0
     };
     app.grid.control = Some(Gesture { id: c.id, part, grab, undo_start, next_repeat: time + REPEAT_DELAY });
-    if !matches!(part, Part::Button | Part::Thumb) {
+    if !matches!(part, Part::Button | Part::Thumb | Part::Check) {
         step_part(app, &c, part);
     }
     resp.request_focus();
@@ -353,15 +411,15 @@ fn step_part(app: &mut SheetApp, c: &FormControl, part: Part) {
         Part::Down => app.control_nudge(c.id, -1, false),
         Part::TrackBefore => app.control_nudge(c.id, -1, true),
         Part::TrackAfter => app.control_nudge(c.id, 1, true),
-        Part::Button | Part::Thumb => false,
+        Part::Button | Part::Thumb | Part::Check => false,
     };
 }
 
-/// Whether the focused control is a button. Space presses one, so the space it types must not
-/// start a cell edit; a slider or spin button doesn't take Space, and its space reaches the grid
-/// like any other character.
+/// Whether the focused control is a button or a check box (CraftTools GC-U2). Space presses or
+/// toggles one, so the space it types must not start a cell edit; a slider or spin button doesn't
+/// take Space, and its space reaches the grid like any other character.
 pub fn focused_button(app: &SheetApp, sh: &Sheet) -> bool {
-    app.grid.focused_control.and_then(|id| find(sh, id)).is_some_and(|c| c.kind == ControlKind::Button)
+    app.grid.focused_control.and_then(|id| find(sh, id)).is_some_and(|c| matches!(c.kind, ControlKind::Button | ControlKind::CheckBox))
 }
 
 /// The grid takes a key while a control is focused: a button gives the keyboard back, so a later
@@ -394,6 +452,14 @@ pub fn key(app: &mut SheetApp, sh: &Sheet, key: egui::Key, repeat: bool) -> bool
             true
         }
         (ControlKind::Button, _) => false,
+        // CraftTools GC-U2: Space toggles a check box, once per press.
+        (ControlKind::CheckBox, Key::Space) => {
+            if !repeat {
+                app.control_toggle(c.id);
+            }
+            true
+        }
+        (ControlKind::CheckBox, _) => false,
         // A spin button's up arrow adds; a slider's minimum is at its left or top.
         (ControlKind::Spin, Key::ArrowUp | Key::ArrowRight) | (ControlKind::Slider, Key::ArrowDown | Key::ArrowRight) => {
             app.control_nudge(c.id, 1, false)
@@ -415,6 +481,21 @@ mod tests {
 
     fn slider(value: u32, horizontal: bool) -> FormControl {
         FormControl { kind: ControlKind::Slider, min: 0, max: 100, value, horizontal, ..Default::default() }
+    }
+
+    /// CraftTools GC-U2: a check box's box stays inside the control, on its left, and a click
+    /// anywhere on it (box or caption) toggles it.
+    #[test]
+    fn a_check_box_is_hit_on_its_box_and_its_caption() {
+        let c = FormControl { kind: ControlKind::CheckBox, text: "Paid".into(), ..Default::default() };
+        for (w, h, z) in [(90.0, 20.0, 1.0), (90.0, 20.0, 2.0), (8.0, 6.0, 1.0)] {
+            let r = Rect::from_min_size(pos2(10.0, 10.0), vec2(w, h));
+            let b = check_box_rect(r, z);
+            assert!(r.contains_rect(b), "{w}x{h} at {z}: {b:?} in {r:?}");
+            assert!(b.center().x < r.center().x || w < 20.0, "the box is on the left");
+            assert_eq!(part_at(r, &c, z, b.center()), Some(Part::Check));
+            assert_eq!(part_at(r, &c, z, pos2(r.right() - 1.0, r.center().y)), Some(Part::Check));
+        }
     }
 
     #[test]

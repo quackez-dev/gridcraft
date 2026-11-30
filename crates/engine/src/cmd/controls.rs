@@ -1,5 +1,6 @@
-//! Form controls (Insert › Controls): buttons that run a macro or a command, and sliders and spin
-//! buttons that hold a whole number from 0 to 30000 and write it to a linked cell.
+//! Form controls (Insert › Controls): buttons that run a macro or a command, sliders and spin
+//! buttons that hold a whole number from 0 to 30000 and write it to a linked cell, and check boxes
+//! that write TRUE or FALSE to theirs (CraftTools GC-U2).
 //!
 //! A slider or spin button's value lives on the control and in its linked cell. Setting it goes
 //! through `cell.set`, so the cell's dependents recalculate and Undo takes both back as one step;
@@ -7,9 +8,10 @@
 //! its action through the macro policy with the document's trust, so a button from a file someone
 //! else made asks before it runs anything.
 
-use gridcraft_core::CellRef;
+use gridcraft_core::{CellError, CellRef, Value};
 use gridcraft_model::{
-    Anchor, AnchorMode, CONTROL_MAX, ControlAction, ControlKind, FormControl, MAX_MACRO_NAME, MacroInput, ObjKind, Sheet, Workbook,
+    Anchor, AnchorMode, CHECK_CHECKED, CHECK_MIXED, CHECK_UNCHECKED, CONTROL_MAX, ControlAction, ControlKind, FormControl, MAX_MACRO_NAME,
+    MacroInput, ObjKind, Sheet, Workbook,
 };
 use serde_json::{Value as Json, json};
 
@@ -48,12 +50,22 @@ pub fn specs() -> Vec<CommandSpec> {
             has_doc,
             |s, p| insert_number_control(s, p, ControlKind::Spin)
         ),
+        // CraftTools GC-U2: check boxes.
+        cmd!(
+            "insert.checkBox",
+            "Check Box",
+            ["Insert", "Controls"],
+            None,
+            "{at?: \"B2\" (or cell), dx?, dy?, width?, height?, text?, link?: \"$B$1\" | \"Sheet2!$B$1\", value?: true | false | \"mixed\"} places a check box that writes TRUE or FALSE (#N/A when mixed) to its linked cell → {control: id}",
+            has_doc,
+            insert_check_box
+        ),
         cmd!(
             "control.format",
             "Format Control",
             [],
             None,
-            "{id, text?, name?, link?: \"$B$1\" | \"\" (no link), min?, max?, step?, page?, value?, horizontal?, print?, locked?} → the control (as control.list)",
+            "{id, text?, name?, link?: \"$B$1\" | \"\" (no link), min?, max?, step?, page?, value? (a check box: true | false | \"mixed\"), horizontal?, print?, locked?} → the control (as control.list)",
             has_doc,
             format
         ),
@@ -71,7 +83,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Change Control Value",
             [],
             None,
-            "{id, value} clamps the value to min..max, snaps it to the step, and writes it to the linked cell → {value}",
+            "{id, value} clamps the value to min..max, snaps it to the step, and writes it to the linked cell (a check box: true | false | \"mixed\", written as TRUE, FALSE or #N/A) → {value}",
             has_doc,
             set_value
         ),
@@ -84,7 +96,7 @@ pub fn specs() -> Vec<CommandSpec> {
             has_doc,
             press
         ),
-        cmd!(query "control.list", "Form Controls", [], None, "{} → the active sheet's controls: [{id, kind, name, text, at, link?, value, min, max, step, page, horizontal, action?}]", has_doc, list),
+        cmd!(query "control.list", "Form Controls", [], None, "{} → the active sheet's controls: [{id, kind, name, text, at, link?, value, min, max, step, page, horizontal, checked?, action?}]", has_doc, list),
     ]
 }
 
@@ -94,7 +106,12 @@ const MAX_TEXT: usize = 1_024;
 fn control_json(c: &FormControl) -> Json {
     let mut o = json!({
         "id": c.id,
-        "kind": match c.kind { ControlKind::Button => "button", ControlKind::Slider => "slider", ControlKind::Spin => "spinButton" },
+        "kind": match c.kind {
+            ControlKind::Button => "button",
+            ControlKind::Slider => "slider",
+            ControlKind::Spin => "spinButton",
+            ControlKind::CheckBox => "checkBox",
+        },
         "name": c.display_name(),
         "at": c.anchor.cell.a1(),
         "width": c.anchor.width,
@@ -107,6 +124,10 @@ fn control_json(c: &FormControl) -> Json {
         if let Some(a) = &c.action {
             o["action"] = serde_json::to_value(a).unwrap_or(Json::Null);
         }
+    } else if c.kind == ControlKind::CheckBox {
+        // CraftTools GC-U2: the state as `control.setValue` takes it.
+        o["text"] = json!(c.text);
+        o["checked"] = check_json(c.value);
     } else {
         o["value"] = json!(c.value);
         o["min"] = json!(c.min);
@@ -150,6 +171,34 @@ fn text_param(cmd: &str, p: &Json, key: &str) -> Result<Option<String>> {
         Some(Json::String(_)) => Err(bad(cmd, format!("`{key}` is longer than {MAX_TEXT} characters"))),
         Some(_) => Err(bad(cmd, format!("`{key}` must be text"))),
     }
+}
+
+/// CraftTools GC-U2: a check box state as JSON: true, false or "mixed".
+fn check_json(v: u32) -> Json {
+    match v {
+        CHECK_CHECKED => json!(true),
+        CHECK_MIXED => json!("mixed"),
+        _ => json!(false),
+    }
+}
+
+/// CraftTools GC-U2: a check box state named `key`, if given: true or false, "mixed", "checked"
+/// or "unchecked", or 0, 1 or 2.
+fn check_param(cmd: &str, p: &Json, key: &str) -> Result<Option<u32>> {
+    let v = match p.get(key) {
+        None | Some(Json::Null) => return Ok(None),
+        Some(Json::Bool(b)) => Some(if *b { CHECK_CHECKED } else { CHECK_UNCHECKED }),
+        // 1 and 1.0 alike (the window sends its numbers as floats).
+        Some(Json::Number(n)) => n.as_f64().filter(|v| v.fract() == 0.0 && (0.0..=f64::from(CHECK_MIXED)).contains(v)).map(|v| v as u32),
+        Some(Json::String(t)) => match t.trim().to_ascii_lowercase().as_str() {
+            "true" | "checked" | "1" => Some(CHECK_CHECKED),
+            "false" | "unchecked" | "0" => Some(CHECK_UNCHECKED),
+            "mixed" | "2" => Some(CHECK_MIXED),
+            _ => None,
+        },
+        Some(_) => None,
+    };
+    v.map(Some).ok_or_else(|| bad(cmd, format!("`{key}` must be true, false or \"mixed\"")))
 }
 
 /// The cell a link names, from the control's sheet `host`: `(sheet index, cell)`. `None` when it
@@ -221,6 +270,34 @@ fn insert_button(s: &mut Session, p: &Json) -> Result<Json> {
     })
 }
 
+/// CraftTools GC-U2: Insert › Check Box.
+fn insert_check_box(s: &mut Session, p: &Json) -> Result<Json> {
+    const CMD: &str = "insert.checkBox";
+    let anchor = new_anchor(s, p, (96.0, 20.0))?;
+    let d = s.doc()?;
+    let sheet = d.wb.active_sheet();
+    let id = d.wb.next_object_id();
+    let text = text_param(CMD, p, "text")?.unwrap_or_else(|| format!("Check Box {id}"));
+    let mut c = FormControl { id, kind: ControlKind::CheckBox, anchor, text, ..FormControl::default() };
+    if let Some(link) = link_param(CMD, &d.wb, sheet, p)? {
+        c.link = link;
+    }
+    let given = check_param(CMD, p, "value")?;
+    // Without a value, a check box shows what its linked cell holds (unchecked when it is empty).
+    c.value = given.or_else(|| linked_check(&d.wb, sheet, &c)).unwrap_or(CHECK_UNCHECKED);
+    let (value, link) = (c.value, c.link.clone());
+    s.grouped("Insert Check Box", |s| {
+        edit(s, |cx| {
+            cx.sheet_mut(sheet)?.controls.push(c);
+            Ok(())
+        })?;
+        if given.is_some() {
+            write_check(s, sheet, link.as_deref(), value)?;
+        }
+        Ok(json!({"control": id}))
+    })
+}
+
 fn insert_number_control(s: &mut Session, p: &Json, kind: ControlKind) -> Result<Json> {
     let cmd = if kind == ControlKind::Slider { "insert.slider" } else { "insert.spinButton" };
     let horizontal = bool_param(p, "horizontal").unwrap_or(true);
@@ -274,6 +351,41 @@ fn numbers(cmd: &str, p: &Json, c: &mut FormControl) -> Result<()> {
 fn linked_number(wb: &Workbook, host: usize, c: &FormControl) -> Option<f64> {
     let (si, cell) = link_target(wb, host, c.link.as_deref()?)?;
     wb.sheet(si)?.cell(cell)?.value.as_f64()
+}
+
+/// CraftTools GC-U2: the state a check box's linked cell gives it: TRUE or a number other than 0
+/// checks it, FALSE, 0 or an empty cell unchecks it, `#N/A` makes it mixed. `None` for anything
+/// else (text, another error) and without a link: the box keeps its state.
+fn linked_check(wb: &Workbook, host: usize, c: &FormControl) -> Option<u32> {
+    let (si, cell) = link_target(wb, host, c.link.as_deref()?)?;
+    let v = wb.sheet(si)?.cell(cell).map_or(Value::Empty, |x| x.value.clone());
+    match v {
+        Value::Empty => Some(CHECK_UNCHECKED),
+        Value::Bool(b) => Some(if b { CHECK_CHECKED } else { CHECK_UNCHECKED }),
+        Value::Number(n) => Some(if n.abs() > 0.0 { CHECK_CHECKED } else { CHECK_UNCHECKED }),
+        Value::Error(CellError::NA) => Some(CHECK_MIXED),
+        _ => None,
+    }
+}
+
+/// CraftTools GC-U2: writes a check box's state to its linked cell through `cell.set`, as TRUE,
+/// FALSE or `#N/A` (mixed). Nothing without a link, or when the cell already gives that state
+/// (see [`write_link`]).
+fn write_check(s: &mut Session, host: usize, link: Option<&str>, value: u32) -> Result<()> {
+    let Some(link) = link else { return Ok(()) };
+    let wb = &s.doc()?.wb;
+    let Some((si, cell)) = link_target(wb, host, link) else { return Ok(()) };
+    let probe = FormControl { kind: ControlKind::CheckBox, link: Some(link.to_string()), ..FormControl::default() };
+    if linked_check(wb, host, &probe) == Some(value) {
+        return Ok(());
+    }
+    let input = match value {
+        CHECK_CHECKED => json!(true),
+        CHECK_MIXED => json!("#N/A"),
+        _ => json!(false),
+    };
+    s.execute("cell.set", json!({"sheet": si, "cell": cell.a1(), "input": input}))?;
+    Ok(())
 }
 
 /// Writes `value` to the linked cell through `cell.set` (nothing without a link, or when the cell
@@ -340,7 +452,9 @@ fn format(s: &mut Session, p: &Json) -> Result<Json> {
         }
     }
     let mut given = None;
-    if c.kind != ControlKind::Button {
+    // CraftTools GC-U2: a check box takes a state, not numbers.
+    let check = if c.kind == ControlKind::CheckBox { check_param(CMD, p, "value")? } else { None };
+    if c.kind.is_number() {
         for (key, slot) in [("min", &mut c.min), ("max", &mut c.max), ("step", &mut c.step), ("page", &mut c.page)] {
             if let Some(v) = whole(CMD, p, key)? {
                 *slot = v;
@@ -354,7 +468,10 @@ fn format(s: &mut Session, p: &Json) -> Result<Json> {
     }
     // New bounds pull the value in; a given value is snapped to them.
     c.value = c.snap(given.map_or(c.value as f64, f64::from));
-    let number = c.kind != ControlKind::Button;
+    if let Some(v) = check {
+        c.value = v;
+    }
+    let number = c.kind.is_number();
     let write = number && (given.is_some() || p.get("min").is_some() || p.get("max").is_some() || p.get("step").is_some());
     let (value, link) = (c.value, c.link.clone());
     s.grouped("Format Control", |s| {
@@ -366,6 +483,9 @@ fn format(s: &mut Session, p: &Json) -> Result<Json> {
         })?;
         if write {
             write_link(s, sheet, link.as_deref(), value)?;
+        }
+        if check.is_some() {
+            write_check(s, sheet, link.as_deref(), value)?;
         }
         Ok(())
     })?;
@@ -465,7 +585,7 @@ fn assign(s: &mut Session, p: &Json) -> Result<Json> {
     let (sheet, i, mut c) = find(s, CMD, p)?;
     check_unlocked(s, sheet, &c)?;
     if c.kind != ControlKind::Button {
-        return Err(bad(CMD, "only buttons run actions; a slider or spin button writes its value to its linked cell"));
+        return Err(bad(CMD, "only buttons run actions; a slider, spin button or check box writes its value to its linked cell"));
     }
     let action = action_param(s, CMD, p)?;
     if action.is_none() && bool_param(p, "clear") != Some(true) {
@@ -486,6 +606,10 @@ fn set_value(s: &mut Session, p: &Json) -> Result<Json> {
     let (sheet, i, c) = find(s, CMD, p)?;
     if c.kind == ControlKind::Button {
         return Err(bad(CMD, "a button has no value; use control.press"));
+    }
+    // CraftTools GC-U2: a check box's state.
+    if c.kind == ControlKind::CheckBox {
+        return set_check(s, p, sheet, i, &c);
     }
     let v = match p.get("value") {
         Some(Json::Number(n)) => n.as_f64(),
@@ -510,11 +634,30 @@ fn set_value(s: &mut Session, p: &Json) -> Result<Json> {
     })
 }
 
+/// CraftTools GC-U2: `control.setValue` on a check box: the new state on the box and in its
+/// linked cell, as one undo step.
+fn set_check(s: &mut Session, p: &Json, sheet: usize, i: usize, c: &FormControl) -> Result<Json> {
+    const CMD: &str = "control.setValue";
+    let value = check_param(CMD, p, "value")?.ok_or_else(|| bad(CMD, "missing `value`: true, false or \"mixed\""))?;
+    s.grouped("Change Check Box", |s| {
+        if c.value != value {
+            edit(s, |cx| {
+                if let Some(slot) = cx.sheet_mut(sheet)?.controls.get_mut(i) {
+                    slot.value = value;
+                }
+                Ok(())
+            })?;
+        }
+        write_check(s, sheet, c.link.as_deref(), value)?;
+        Ok(json!({"value": check_json(value)}))
+    })
+}
+
 fn press(s: &mut Session, p: &Json) -> Result<Json> {
     const CMD: &str = "control.press";
     let (_, _, c) = find(s, CMD, p)?;
     if c.kind != ControlKind::Button {
-        return Err(bad(CMD, "only buttons can be pressed; use control.setValue for a slider or spin button"));
+        return Err(bad(CMD, "only buttons can be pressed; use control.setValue for a slider, spin button or check box"));
     }
     let name = c.display_name();
     match c.action {
@@ -601,8 +744,8 @@ fn approval_key(id: &str, params: &Json) -> String {
 }
 
 /// After an edit: each slider and spin button whose linked cell holds a number takes that number
-/// (clamped and snapped), so editing the cell moves the control. Sheets without such a control
-/// are left untouched.
+/// (clamped and snapped), so editing the cell moves the control; each check box takes the state
+/// its linked cell gives (CraftTools GC-U2). Sheets without such a control are left untouched.
 pub(crate) fn sync_linked_values(wb: &mut Workbook) {
     for si in 0..wb.sheets.len() {
         let updates: Vec<(usize, u32)> = match wb.sheet(si) {
@@ -610,8 +753,12 @@ pub(crate) fn sync_linked_values(wb: &mut Workbook) {
                 .controls
                 .iter()
                 .enumerate()
-                .filter(|(_, c)| c.kind != ControlKind::Button)
-                .filter_map(|(i, c)| linked_number(wb, si, c).map(|n| (i, c.snap(n))).filter(|(_, v)| *v != c.value))
+                .filter_map(|(i, c)| match c.kind {
+                    ControlKind::Button => None,
+                    ControlKind::CheckBox => linked_check(wb, si, c).map(|v| (i, v)),
+                    ControlKind::Slider | ControlKind::Spin => linked_number(wb, si, c).map(|n| (i, c.snap(n))),
+                })
+                .filter(|(i, v)| sh.controls.get(*i).is_some_and(|c| c.value != *v))
                 .collect(),
             _ => continue,
         };

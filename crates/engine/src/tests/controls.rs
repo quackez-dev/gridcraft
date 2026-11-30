@@ -845,3 +845,47 @@ fn a_link_to_another_sheet_obeys_that_sheets_protection() {
     assert!(err(s.execute("control.format", json!({"id": c, "link": "Nowhere!B1"}))).contains("isn't a cell of this workbook"));
     assert_eq!(control(&s, c).link.as_deref(), Some("Data!$B$1"));
 }
+
+/// CraftTools GC-U2: a check box writes TRUE, FALSE or #N/A to its linked cell, one undo step per
+/// change, and editing the cell changes the box.
+#[test]
+fn a_check_box_writes_its_state_to_the_linked_cell_and_follows_it() {
+    use gridcraft_core::CellError;
+    use gridcraft_model::{CHECK_CHECKED, CHECK_MIXED, CHECK_UNCHECKED};
+    let mut s = s();
+    s.execute("cell.set", json!({"cell": "C1", "input": "=IF(B1,1,0)"})).unwrap();
+    let c = id(&s.execute("insert.checkBox", json!({"link": "B1", "text": "Paid"})).unwrap());
+    let made = control(&s, c);
+    assert_eq!((made.kind, made.value, made.link.as_deref(), made.text.as_str()), (ControlKind::CheckBox, CHECK_UNCHECKED, Some("$B$1"), "Paid"));
+    let before = undo_len(&s);
+    s.execute("control.setValue", json!({"id": c, "value": true})).unwrap();
+    assert_eq!(v(&s, "B1"), Value::Bool(true));
+    assert_eq!(v(&s, "C1"), Value::Number(1.0), "dependents recalculate");
+    assert_eq!(control(&s, c).value, CHECK_CHECKED);
+    assert_eq!(undo_len(&s), before + 1, "one undo step");
+    s.execute("control.setValue", json!({"id": c, "value": "mixed"})).unwrap();
+    assert_eq!(v(&s, "B1"), Value::Error(CellError::NA));
+    assert_eq!(control(&s, c).value, CHECK_MIXED);
+    // The window sends numbers as floats.
+    s.execute("control.setValue", json!({"id": c, "value": 0.0})).unwrap();
+    assert_eq!(v(&s, "B1"), Value::Bool(false));
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(control(&s, c).value, CHECK_MIXED);
+    // Editing the cell changes the box; text leaves it as it is.
+    s.execute("cell.set", json!({"cell": "B1", "input": true})).unwrap();
+    assert_eq!(control(&s, c).value, CHECK_CHECKED);
+    s.execute("cell.set", json!({"cell": "B1", "input": 0})).unwrap();
+    assert_eq!(control(&s, c).value, CHECK_UNCHECKED);
+    s.execute("cell.set", json!({"cell": "B1", "input": "text"})).unwrap();
+    assert_eq!(control(&s, c).value, CHECK_UNCHECKED);
+    // control.list and control.format.
+    let list = s.execute("control.list", json!({})).unwrap();
+    assert_eq!((list[0]["kind"].clone(), list[0]["checked"].clone(), list[0]["text"].clone()), (json!("checkBox"), json!(false), json!("Paid")));
+    s.execute("control.format", json!({"id": c, "value": true, "text": "Done"})).unwrap();
+    assert_eq!(v(&s, "B1"), Value::Bool(true));
+    assert_eq!(control(&s, c).text, "Done");
+    // Refusals: a state that isn't one, and the commands of other kinds.
+    assert!(err(s.execute("control.setValue", json!({"id": c, "value": "maybe"}))).contains("mixed"));
+    assert!(err(s.execute("control.press", json!({"id": c}))).contains("control.setValue"));
+    assert!(s.execute("control.assign", json!({"id": c, "command": "home.bold"})).is_err());
+}

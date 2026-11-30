@@ -7,7 +7,9 @@
 use egui::{Pos2, Rect, Stroke, StrokeKind, Ui, vec2};
 use gridcraft_engine::core::CellRef;
 use gridcraft_engine::macros::policy::{Policy, macro_policy};
-use gridcraft_engine::model::{CONTROL_MAX, ControlAction, ControlKind, FormControl, MacroInput, ObjKind, ObjRef, Sheet};
+use gridcraft_engine::model::{
+    CHECK_CHECKED, CHECK_MIXED, CHECK_UNCHECKED, CONTROL_MAX, ControlAction, ControlKind, FormControl, MacroInput, ObjKind, ObjRef, Sheet,
+};
 use serde_json::{Value as Json, json};
 
 use crate::SheetApp;
@@ -31,6 +33,7 @@ fn insert_id(kind: ControlKind) -> &'static str {
         ControlKind::Button => "insert.button",
         ControlKind::Slider => "insert.slider",
         ControlKind::Spin => "insert.spinButton",
+        ControlKind::CheckBox => "insert.checkBox",
     }
 }
 
@@ -459,6 +462,28 @@ pub fn open_format(app: &SheetApp, params: &Json) -> Option<Dialog> {
     Some(Dialog::custom("formatControl", &title, v))
 }
 
+/// CraftTools GC-U2: Format Control's fields for a check box: its caption, its state and its
+/// cell link.
+fn check_box_fields(ui: &mut Ui, d: &mut Dialog) {
+    egui::Grid::new("format_check_box_grid").num_columns(2).spacing([12.0, 6.0]).show(ui, |ui| {
+        ui.label("Text:");
+        text_field(ui, d, "text", 200.0);
+        ui.end_row();
+        ui.label("Value:");
+        let mut state = val(d, "value").parse::<u32>().unwrap_or(CHECK_UNCHECKED);
+        ui.horizontal(|ui| {
+            ui.radio_value(&mut state, CHECK_UNCHECKED, "Unchecked");
+            ui.radio_value(&mut state, CHECK_CHECKED, "Checked");
+            ui.radio_value(&mut state, CHECK_MIXED, "Mixed");
+        });
+        d.values.insert("value".into(), json!(state.to_string()));
+        ui.end_row();
+        ui.label("Cell link:");
+        text_field(ui, d, "link", 160.0);
+        ui.end_row();
+    });
+}
+
 fn whole(text: &str) -> Option<u32> {
     text.trim().parse::<u32>().ok().filter(|v| *v <= CONTROL_MAX)
 }
@@ -475,6 +500,17 @@ pub fn format_params(app: &SheetApp, d: &Dialog) -> Result<Json, String> {
     let mut out = json!({"id": id, "name": val(d, "name"), "print": flag("print"), "locked": flag("locked")});
     if c.kind == ControlKind::Button {
         out["text"] = json!(val(d, "text"));
+        return Ok(out);
+    }
+    // CraftTools GC-U2: a check box's caption, state and cell link.
+    if c.kind == ControlKind::CheckBox {
+        out["text"] = json!(val(d, "text"));
+        out["value"] = match val(d, "value").as_str() {
+            "1" => json!(true),
+            "2" => json!("mixed"),
+            _ => json!(false),
+        };
+        out["link"] = json!(val(d, "link").trim());
         return Ok(out);
     }
     let mut draft = c.clone();
@@ -510,7 +546,9 @@ pub fn format_dialog(app: &mut SheetApp, ui: &mut Ui, d: &mut Dialog, open: &mut
         return;
     };
     let text_only = d.values.get("textOnly").and_then(Json::as_bool) == Some(true);
-    if c.kind == ControlKind::Button {
+    if c.kind == ControlKind::CheckBox {
+        check_box_fields(ui, d);
+    } else if c.kind == ControlKind::Button {
         let mut text = val(d, "text");
         ui.label("Text:");
         ui.add(egui::TextEdit::multiline(&mut text).desired_rows(2).desired_width(f32::INFINITY).id_salt("control_text"));

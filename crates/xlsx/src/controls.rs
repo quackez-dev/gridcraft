@@ -1,4 +1,4 @@
-//! Form controls (buttons, scroll bars, spin buttons) in xlsx, from the published ECMA-376 and
+//! Form controls (buttons, scroll bars, spin buttons, check boxes) in xlsx, from the published ECMA-376 and
 //! MS-XLSX formats. A control is written three ways, as spreadsheet applications expect:
 //!
 //! - a control properties part (`xl/ctrlProps/ctrlPropN.xml`, `formControlPr`) with its type,
@@ -8,15 +8,17 @@
 //! - a legacy VML shape with `x:ClientData`, in the sheet's VML drawing (shared with notes).
 //!
 //! Reading prefers the properties part and falls back to the VML. Values are clamped to the
-//! 0..30000 whole numbers sliders and spin buttons take. Controls of other kinds (check boxes,
-//! list boxes, drop-downs, ActiveX controls) are left to pass-through (`passthrough.rs`), which
+//! 0..30000 whole numbers sliders and spin buttons take. Controls of other kinds (list boxes,
+//! drop-downs, option buttons, ActiveX controls) are left to pass-through (`passthrough.rs`), which
 //! keeps them unchanged; a sheet can hold both, in one `<controls>` element and one VML drawing.
 
 use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
 
 use gridcraft_core::CellRef;
-use gridcraft_model::{Anchor, AnchorMode, CONTROL_MAX, ControlAction, ControlKind, FormControl, MacroInput, Sheet};
+use gridcraft_model::{
+    Anchor, AnchorMode, CHECK_CHECKED, CHECK_MIXED, CHECK_UNCHECKED, CONTROL_MAX, ControlAction, ControlKind, FormControl, MacroInput, Sheet,
+};
 
 use crate::package::Rel;
 use crate::read::Ctx;
@@ -39,6 +41,15 @@ fn object_type(k: ControlKind) -> &'static str {
         ControlKind::Button => "Button",
         ControlKind::Slider => "Scroll",
         ControlKind::Spin => "Spin",
+        ControlKind::CheckBox => "CheckBox",
+    }
+}
+
+/// The VML `ObjectType`, which spells a check box `Checkbox`.
+fn vml_object_type(k: ControlKind) -> &'static str {
+    match k {
+        ControlKind::CheckBox => "Checkbox",
+        k => object_type(k),
     }
 }
 
@@ -47,7 +58,28 @@ fn kind_of(t: &str) -> Option<ControlKind> {
         "button" => Some(ControlKind::Button),
         "scroll" => Some(ControlKind::Slider),
         "spin" => Some(ControlKind::Spin),
+        // CraftTools GC-U2: check boxes are modelled (they were left to pass-through).
+        "checkbox" => Some(ControlKind::CheckBox),
         _ => None,
+    }
+}
+
+/// CraftTools GC-U2: a check box state from `formControlPr`'s `checked` (`Checked`, `Mixed`,
+/// `Unchecked`; absent: unchecked).
+fn checked_attr(t: &str) -> u32 {
+    match t.trim().to_ascii_lowercase().as_str() {
+        "checked" => CHECK_CHECKED,
+        "mixed" => CHECK_MIXED,
+        _ => CHECK_UNCHECKED,
+    }
+}
+
+/// CraftTools GC-U2: a check box state from VML `x:Checked` (0, 1 or 2).
+fn checked_number(t: &str) -> u32 {
+    match t.trim().parse::<i64>() {
+        Ok(1) => CHECK_CHECKED,
+        Ok(2) => CHECK_MIXED,
+        _ => CHECK_UNCHECKED,
     }
 }
 
@@ -158,6 +190,18 @@ fn ctrl_prop(c: &FormControl) -> String {
         ControlKind::Button => {
             s.push_str(" lockText=\"1\"");
         }
+        // CraftTools GC-U2: a check box as Excel writes one (flat look).
+        ControlKind::CheckBox => {
+            match c.value {
+                CHECK_CHECKED => s.push_str(" checked=\"Checked\""),
+                CHECK_MIXED => s.push_str(" checked=\"Mixed\""),
+                _ => {}
+            }
+            if let Some(l) = &c.link {
+                let _ = write!(s, " fmlaLink=\"{}\"", esc_attr(l));
+            }
+            s.push_str(" lockText=\"1\" noThreeD=\"1\"");
+        }
         ControlKind::Slider | ControlKind::Spin => {
             s.push_str(" dx=\"22\"");
             if let Some(l) = &c.link {
@@ -185,7 +229,7 @@ fn vml_shape(sheet: &Sheet, c: &FormControl, id: u64, z: usize) -> String {
     let y = sheet.row_top(from.row) + fdy;
     let mut data = format!(
         "<x:ClientData ObjectType=\"{}\">{}{}<x:Anchor>{}, {}, {}, {}, {}, {}, {}, {}</x:Anchor>",
-        object_type(c.kind),
+        vml_object_type(c.kind),
         // These two elements mean the object does *not* move (size) with its cells.
         if c.anchor.mode == AnchorMode::Absolute { "<x:MoveWithCells/>" } else { "" },
         if c.anchor.mode == AnchorMode::MoveAndSize { "" } else { "<x:SizeWithCells/>" },
@@ -212,6 +256,17 @@ fn vml_shape(sheet: &Sheet, c: &FormControl, id: u64, z: usize) -> String {
             }
             data.push_str("<x:TextHAlign>Center</x:TextHAlign><x:TextVAlign>Center</x:TextVAlign>");
         }
+        // CraftTools GC-U2: a check box's state, link and flat look.
+        ControlKind::CheckBox => {
+            data.push_str("<x:AutoLine>False</x:AutoLine><x:TextVAlign>Center</x:TextVAlign>");
+            if c.value == CHECK_CHECKED || c.value == CHECK_MIXED {
+                let _ = write!(data, "<x:Checked>{}</x:Checked>", c.value);
+            }
+            if let Some(l) = &c.link {
+                let _ = write!(data, "<x:FmlaLink>{}</x:FmlaLink>", esc(l));
+            }
+            data.push_str("<x:NoThreeD/>");
+        }
         ControlKind::Slider | ControlKind::Spin => {
             if let Some(l) = &c.link {
                 let _ = write!(data, "<x:FmlaLink>{}</x:FmlaLink>", esc(l));
@@ -227,10 +282,13 @@ fn vml_shape(sheet: &Sheet, c: &FormControl, id: u64, z: usize) -> String {
         }
     }
     data.push_str("</x:ClientData>");
-    let text = if c.kind == ControlKind::Button {
-        format!("<v:textbox style=\"mso-direction-alt:auto\" o:singleclick=\"f\"><div style=\"text-align:center\">{}</div></v:textbox>", esc(&c.text))
-    } else {
-        String::new()
+    let text = match c.kind {
+        ControlKind::Button => {
+            format!("<v:textbox style=\"mso-direction-alt:auto\" o:singleclick=\"f\"><div style=\"text-align:center\">{}</div></v:textbox>", esc(&c.text))
+        }
+        // CraftTools GC-U2: a check box's caption sits on the left, beside the box.
+        ControlKind::CheckBox => format!("<v:textbox o:singleclick=\"f\"><div style=\"text-align:left\">{}</div></v:textbox>", esc(&c.text)),
+        _ => String::new(),
     };
     format!(
         "<v:shape id=\"_x0000_s{id}\" type=\"#_x0000_t201\" style=\"position:absolute;margin-left:{:.2}pt;margin-top:{:.2}pt;width:{:.2}pt;height:{:.2}pt;z-index:{}\"{} o:insetmode=\"auto\"><o:lock v:ext=\"edit\" rotation=\"t\"/>{text}{data}</v:shape>",
@@ -263,6 +321,8 @@ struct Props {
     text: String,
     print: Option<bool>,
     locked: Option<bool>,
+    /// CraftTools GC-U2: a check box's state.
+    checked: Option<u32>,
 }
 
 fn props_from_ctrl_prop(e: &El) -> Props {
@@ -280,6 +340,8 @@ fn props_from_ctrl_prop(e: &El) -> Props {
         text: String::new(),
         print: None,
         locked: None,
+        // An unchecked box has no `checked` attribute.
+        checked: Some(e.attr("checked").map_or(CHECK_UNCHECKED, checked_attr)),
     }
 }
 
@@ -303,6 +365,7 @@ fn props_from_vml(shape: &El) -> Option<Props> {
         text,
         print: truth("PrintObject"),
         locked: truth("Locked"),
+        checked: Some(text_of("Checked").map_or(CHECK_UNCHECKED, |t| checked_number(&t))),
     })
 }
 
@@ -349,6 +412,10 @@ fn build(p: Props, kind: ControlKind, anchor: Anchor, name: Option<&str>, id: u3
     }
     c.print = p.print.unwrap_or(true);
     c.locked = p.locked.unwrap_or(true);
+    // CraftTools GC-U2: a check box's value is its state, not a number in min..max.
+    if kind == ControlKind::CheckBox {
+        c.value = p.checked.unwrap_or(CHECK_UNCHECKED).min(CHECK_MIXED);
+    }
     if kind == ControlKind::Button
         && let Some(m) = p.macro_.as_deref().and_then(macro_name)
     {
@@ -428,7 +495,7 @@ pub(crate) fn is_note_data(data: &El) -> bool {
     data.attr("ObjectType").is_some_and(|t| t.trim().eq_ignore_ascii_case("note"))
 }
 
-/// Reads a sheet's buttons, scroll bars and spin buttons: each `<control>` with its properties
+/// Reads a sheet's buttons, scroll bars, spin buttons and check boxes: each `<control>` with its properties
 /// part, else its VML shape, and VML shapes the sheet doesn't list (files that only have VML).
 /// The shapes come from the VML drawing with relationship id `vml_rid` (`<legacyDrawing r:id>`).
 /// Returns the shape numbers of the controls it read, so pass-through keeps only the others.
@@ -498,7 +565,7 @@ pub fn read(cx: &mut Ctx<'_>, controls: Option<&El>, vml_rid: Option<&str>, rels
             p.print = pr.attr_bool("print").or(p.print);
             p.locked = pr.attr_bool("locked").or(p.locked);
         }
-        // Other kinds (a check box, a list box) stay with pass-through.
+        // Other kinds (a list box, a drop-down) stay with pass-through.
         let Some(kind) = p.kind else { continue };
         let anchor =
             pr.and_then(|pr| pr.child("anchor")).and_then(|a| anchor_from_markers(a, sheet)).or_else(|| shape.and_then(|s| vml_anchor(s, sheet)));
@@ -507,7 +574,7 @@ pub fn read(cx: &mut Ctx<'_>, controls: Option<&El>, vml_rid: Option<&str>, rels
         sheet.controls.push(build(p, kind, anchor, ctl.attr("name"), id));
         read.insert(n);
     }
-    // Controls known only from the VML. The ones not read (a check box, or past the limit) stay
+    // Controls known only from the VML. The ones not read (a list box, or past the limit) stay
     // in the kept drawing.
     let mut vml_only_unmodelled = false;
     for s in &shapes {
