@@ -256,6 +256,10 @@ pub fn read_drawing(cx: &mut Ctx<'_>, part: &str, sheet: &mut Sheet) -> Result<(
                     }
                 }
                 "sp" | "cxnSp" => {
+                    // CraftTools GC-U2: a form control's drawing twin is not a shape.
+                    if is_legacy_twin(obj) {
+                        continue;
+                    }
                     if let Some(s) = read_shape(obj, anchor) {
                         let id = cx.next_object_id();
                         sheet.shapes.push(Shape { id, ..s });
@@ -267,6 +271,15 @@ pub fn read_drawing(cx: &mut Ctx<'_>, part: &str, sheet: &mut Sheet) -> Result<(
         }
     }
     Ok(())
+}
+
+/// CraftTools GC-U2: Excel also lists each form control (and other legacy VML object) in the
+/// drawing, as a hidden shape that names its VML shape (`a14:compatExt`) and repeats its caption.
+/// It is not a shape of its own: the control comes from the VML and its properties part, and
+/// reading the twin drew the caption a second time beside the control (and saved it as a visible
+/// text box). Excel rebuilds the twin from the VML.
+fn is_legacy_twin(obj: &El) -> bool {
+    obj.path(&["nvSpPr", "cNvPr", "extLst"]).is_some_and(|l| l.kids("ext").any(|e| e.child("compatExt").is_some()))
 }
 
 fn read_shape(obj: &El, anchor: Anchor) -> Option<Shape> {

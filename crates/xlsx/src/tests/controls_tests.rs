@@ -73,6 +73,29 @@ fn book() -> Workbook {
     wb
 }
 
+/// CraftTools GC-U2: Excel also lists a form control in the sheet's drawing, as a hidden shape
+/// that names the VML shape (`a14:compatExt`) and repeats the caption. That twin is not read as a
+/// shape (it drew the caption a second time, beside the control); other shapes still are.
+#[test]
+fn a_form_controls_drawing_twin_is_not_read_as_a_shape() {
+    let rels = r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/drawing" Target="../drawings/drawing1.xml"/></Relationships>"#;
+    let anchor = r#"<xdr:from><xdr:col>1</xdr:col><xdr:colOff>0</xdr:colOff><xdr:row>1</xdr:row><xdr:rowOff>0</xdr:rowOff></xdr:from><xdr:to><xdr:col>2</xdr:col><xdr:colOff>0</xdr:colOff><xdr:row>2</xdr:row><xdr:rowOff>0</xdr:rowOff></xdr:to>"#;
+    let shape = |id: u32, ext: &str, text: &str| {
+        format!(
+            r#"<xdr:sp macro="" textlink=""><xdr:nvSpPr><xdr:cNvPr id="{id}" name="Shape {id}">{ext}</xdr:cNvPr><xdr:cNvSpPr/></xdr:nvSpPr><xdr:spPr><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></xdr:spPr><xdr:txBody><a:bodyPr/><a:p><a:r><a:t>{text}</a:t></a:r></a:p></xdr:txBody></xdr:sp>"#
+        )
+    };
+    let twin = shape(2049, r#"<a:extLst><a:ext uri="{63B3BB69-23CF-44E3-9099-C40C66FF867C}"><a14:compatExt spid="_x0000_s2049"/></a:ext></a:extLst>"#, "Closed");
+    let own = shape(3, "", "Note to self");
+    let drawing = format!(
+        r#"<xdr:wsDr xmlns:xdr="http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:a14="http://schemas.microsoft.com/office/drawing/2010/main" xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"><mc:AlternateContent><mc:Choice Requires="a14"><xdr:twoCellAnchor editAs="oneCell">{anchor}{twin}<xdr:clientData/></xdr:twoCellAnchor></mc:Choice><mc:Fallback/></mc:AlternateContent><xdr:twoCellAnchor>{anchor}{own}<xdr:clientData/></xdr:twoCellAnchor></xdr:wsDr>"#
+    );
+    let bytes = minimal(r#"<sheetData/><drawing r:id="rId1"/>"#, &[("xl/worksheets/_rels/sheet1.xml.rels", rels), ("xl/drawings/drawing1.xml", drawing.as_str())], "", "");
+    let (wb, _) = read_xlsx(&bytes).unwrap();
+    let texts: Vec<&str> = wb.sheet(0).unwrap().shapes.iter().map(|s| s.text.as_str()).collect();
+    assert_eq!(texts, ["Note to self"], "the control's twin is left out, the other shape is read");
+}
+
 fn text(pkg: &mut Package<'_>, part: &str) -> String {
     String::from_utf8(pkg.read(part).unwrap().unwrap_or_else(|| panic!("missing {part}"))).unwrap()
 }
