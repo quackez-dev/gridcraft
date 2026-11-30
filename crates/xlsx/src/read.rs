@@ -60,6 +60,9 @@ pub struct Ctx<'a> {
     pub chart_parts: Vec<(u32, String)>,
     /// Cell elements read so far, across every sheet (capped by `sheet_read::MAX_CELLS`).
     pub cells: u64,
+    /// CraftTools GC-U3: the workbook theme's colours (0xRRGGBB), which chart formatting is read
+    /// against.
+    pub theme_colors: [u32; 12],
 }
 
 /// The most worksheets read from one workbook (as the XLS reader allows).
@@ -221,6 +224,8 @@ fn read_workbook_styles(cx: &mut Ctx<'_>, wb: &mut Workbook, wb_rels: &[Rel]) ->
     {
         wb.theme = crate::theme::read_theme(&x);
     }
+    // CraftTools GC-U3: chart colours are read against the theme.
+    cx.theme_colors = wb.theme.colors;
     // Cell checkboxes live in the feature property bags, which styles refer to.
     let mut checkboxes = Vec::new();
     if let Some(r) = find_rel(wb_rels, "FeaturePropertyBag").cloned()
@@ -349,6 +354,7 @@ pub fn read_xlsx<'a>(bytes: &'a [u8], opts: crate::ReadOptions<'a>) -> Result<(W
         python: Default::default(),
         chart_parts: vec![],
         cells: 0,
+        theme_colors: gridcraft_model::Theme::default().colors,
     };
     let root_rels = cx.pkg.rels("")?;
     let wb_part = find_rel(&root_rels, "officeDocument").map(|r| r.target.clone()).unwrap_or_else(|| "xl/workbook.xml".into());

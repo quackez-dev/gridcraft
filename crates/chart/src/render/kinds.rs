@@ -240,26 +240,50 @@ pub(super) fn pie(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx, inne
     let f = Fmt::new(&s.number_format);
     let mut a = (chart.first_slice_angle % 360) as f32 * TAU / 360.0;
     let mut labels = Vec::new();
+    // CraftTools GC-U3: the data labels' size and colour from the chart's formatting.
+    let (lsize, lcolor) = (ctx.look.label_size, ctx.look.label_color);
     for (j, v) in vals.iter().enumerate() {
         let sweep = (*v / total) as f32 * TAU;
         if sweep > 1e-4 {
             let fill = point_color(data, j);
             wedge(ctx, &ring, a, sweep, fill);
             if (chart.data_labels || names) && vals.len() <= MAX_LABELS {
-                let t = if names { cat_label(data, j) } else { f.format(s.values.get(j).copied().flatten().unwrap_or(0.0), None) };
+                let value = s.values.get(j).copied().flatten().unwrap_or(0.0);
+                let t = if names { cat_label(data, j) } else { pie_label(chart, data, &f, j, value, *v / total) };
                 let mid = a + sweep / 2.0;
                 let rr = if ri > 0.0 { (r + ri) / 2.0 } else { r * 0.65 };
                 let room = sweep * rr;
-                if ctx.tw(&t, LABEL_SIZE) <= room.max(r - ri) && room >= LABEL_SIZE {
-                    labels.push((cx + rr * mid.sin(), cy - rr * mid.cos(), t, on(fill)));
+                if !t.is_empty() && ctx.tw(&t, lsize) <= room.max(r - ri) && room >= lsize {
+                    labels.push((cx + rr * mid.sin(), cy - rr * mid.cos(), t, lcolor.unwrap_or_else(|| on(fill))));
                 }
             }
         }
         a += sweep;
     }
     for (x, y, t, c) in labels {
-        ctx.text(x, y, &t, LABEL_SIZE, c, (HAlign::Center, VAlign::Middle));
+        ctx.text(x, y, &t, lsize, c, (HAlign::Center, VAlign::Middle));
     }
+}
+
+/// CraftTools GC-U3: a slice's data label, as the chart's formatting asks: its category, value
+/// and percentage (Excel's `0%`), joined by ", " (the value alone when the chart doesn't say).
+fn pie_label(chart: &Chart, data: &ChartData, f: &Fmt, j: usize, value: f64, share: f64) -> String {
+    let Some(show) = chart.look.label_show.filter(|s| s.any()) else { return f.format(value, None) };
+    let mut parts = Vec::new();
+    if show.series {
+        parts.push(data.series.first().map(|s| s.name.clone()).unwrap_or_default());
+    }
+    if show.category {
+        parts.push(cat_label(data, j));
+    }
+    if show.value {
+        parts.push(f.format(value, None));
+    }
+    if show.percent && share.is_finite() {
+        parts.push(format!("{:.0}%", share * 100.0));
+    }
+    parts.retain(|p| !p.is_empty());
+    parts.join(", ")
 }
 
 /// Excel's doughnut: every series is one concentric ring, the first series innermost (measured in

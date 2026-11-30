@@ -225,6 +225,14 @@ pub fn read_drawing(cx: &mut Ctx<'_>, part: &str, sheet: &mut Sheet) -> Result<(
                                 Some((mut ch, caches)) => {
                                     ch.id = cx.next_object_id();
                                     ch.anchor = anchor;
+                                    // CraftTools GC-U3: the chart's own formatting; labels it
+                                    // shows (a pie's percentages) turn its data labels on.
+                                    if !chartex {
+                                        ch.look = crate::chart_look::read_look(&cx_xml, &cx.theme_colors);
+                                        if ch.look.label_show.is_some_and(|l| l.any()) {
+                                            ch.data_labels = true;
+                                        }
+                                    }
                                     if !was_exceeded && cx.chart_budget.exceeded {
                                         cx.warn("cached chart points were dropped after the workbook's chart import budget was exceeded");
                                     }

@@ -545,12 +545,35 @@ pub fn resolve(wb: &Workbook, sheet: usize, chart: &Chart) -> ChartData {
     }
     let n = series.iter().map(|s| s.values.len()).max().unwrap_or(0);
     let categories = categories.unwrap_or_else(|| (1..=n).map(|i| i.to_string()).collect());
-    let palette = if matches!(chart.style, 1 | 9) {
+    let mut palette = if matches!(chart.style, 1 | 9) {
         (0..n.min(PALETTE_CYCLE)).map(|i| chart_style_series_color(&wb.theme, chart.style, i, n)).collect()
     } else {
         default_palette(&wb.theme, n.min(PALETTE_CYCLE))
     };
+    point_colors(chart, &wb.theme, &mut palette, &mut series);
     ChartData { categories, category_levels, series, palette }
+}
+
+/// CraftTools GC-U3: the slice colours a pie or doughnut's file gives (0: the default colour) over
+/// the palette; the first slice's is its series' colour (see `point_color`).
+fn point_colors(chart: &Chart, theme: &Theme, palette: &mut Vec<Rgba>, series: &mut [SeriesData]) {
+    let colors = &chart.look.point_colors;
+    if colors.is_empty() || !matches!(chart.kind, ChartKind::Pie | ChartKind::Doughnut) {
+        return;
+    }
+    let rgba = |c: u32| [(c >> 16) as u8, (c >> 8) as u8, c as u8, 0xFF];
+    if palette.len() < colors.len() {
+        let from = palette.len();
+        palette.extend((from..colors.len()).map(|i| series_color(theme, i)));
+    }
+    for (i, c) in colors.iter().enumerate().filter(|(_, c)| **c != 0) {
+        if let Some(slot) = palette.get_mut(i) {
+            *slot = rgba(*c);
+        }
+    }
+    if let (Some(first), Some(s)) = (colors.first().filter(|c| **c != 0), series.first_mut()) {
+        s.color = rgba(*first);
+    }
 }
 
 #[cfg(test)]

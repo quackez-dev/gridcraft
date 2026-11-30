@@ -3,7 +3,7 @@
 use std::borrow::Cow;
 use std::f32::consts::{PI, TAU};
 
-use gridcraft_model::{Chart, ChartKind, LineDash, QuartileMethod, Theme, TrendlineKind};
+use gridcraft_model::{Chart, ChartFill, ChartKind, LegendPos, LineDash, QuartileMethod, Theme, TrendlineKind};
 
 use crate::axis::{Fmt, Scale, clean, nice_scale};
 use crate::resolve::{MAX_POINTS, MAX_SERIES, MAX_TRENDLINES, points_per_series, series_color};
@@ -56,6 +56,123 @@ pub(crate) const MAX_WEDGES: usize = 2_048;
 struct Ctx<'a> {
     out: Vec<Prim>,
     m: &'a dyn Measure,
+    /// CraftTools GC-U3: text sizes and colours, from the chart's own formatting.
+    look: Look,
+}
+
+/// CraftTools GC-U3: the text and line look a chart is drawn with: GridCraft's by default, the
+/// file's where its formatting gives one (`Chart::look`).
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Look {
+    pub(crate) title_size: f32,
+    pub(crate) title_color: Rgba,
+    pub(crate) title_bold: bool,
+    pub(crate) legend_size: f32,
+    pub(crate) legend_color: Rgba,
+    /// The legend has its own box (a manual layout): it may use all of its width.
+    pub(crate) legend_manual: bool,
+    pub(crate) axis_size: f32,
+    pub(crate) axis_color: Rgba,
+    pub(crate) label_size: f32,
+    /// Data labels' colour; `None`: readable on what they sit on.
+    pub(crate) label_color: Option<Rgba>,
+    pub(crate) grid: Rgba,
+    pub(crate) axis_line: Rgba,
+}
+
+impl Default for Look {
+    fn default() -> Self {
+        Look {
+            title_size: TITLE_SIZE,
+            title_color: TEXT,
+            title_bold: false,
+            legend_size: LABEL_SIZE,
+            legend_color: TEXT,
+            legend_manual: false,
+            axis_size: LABEL_SIZE,
+            axis_color: TEXT,
+            label_size: LABEL_SIZE,
+            label_color: None,
+            grid: GRID,
+            axis_line: AXIS,
+        }
+    }
+}
+
+/// 0xAARRGGBB as RGBA.
+fn argb(c: u32) -> Rgba {
+    [(c >> 16) as u8, (c >> 8) as u8, c as u8, (c >> 24) as u8]
+}
+
+impl Look {
+    fn of(chart: &Chart) -> Look {
+        let d = Look::default();
+        let l = &chart.look;
+        let size = |t: Option<gridcraft_model::ChartText>, v: f32| t.and_then(|t| t.size).filter(|s| s.is_finite()).map_or(v, |s| s.clamp(4.0, 72.0));
+        let color = |t: Option<gridcraft_model::ChartText>, v: Rgba| t.and_then(|t| t.color).map_or(v, argb);
+        Look {
+            title_size: size(l.title, d.title_size),
+            title_color: color(l.title, d.title_color),
+            title_bold: l.title.and_then(|t| t.bold).unwrap_or(d.title_bold),
+            legend_size: size(l.legend, d.legend_size),
+            legend_color: color(l.legend, d.legend_color),
+            legend_manual: false,
+            axis_size: size(l.axis, d.axis_size),
+            axis_color: color(l.axis, d.axis_color),
+            label_size: size(l.labels, d.label_size),
+            label_color: l.labels.and_then(|t| t.color).map(argb),
+            grid: l.gridline.map_or(d.grid, argb),
+            axis_line: l.axis_line.map_or(d.axis_line, argb),
+        }
+    }
+}
+
+/// CraftTools GC-U3: paints `fill` over `b`. A gradient is drawn in bands (a radial one as
+/// rounded boxes shrinking toward the middle), which every painter can draw.
+fn paint_fill(ctx: &mut Ctx, fill: ChartFill, b: Bx) {
+    const STEPS: usize = 32;
+    let mix = |a: Rgba, z: Rgba, t: f32| {
+        let m = |i: usize| (a[i] as f32 + (z[i] as f32 - a[i] as f32) * t).round().clamp(0.0, 255.0) as u8;
+        [m(0), m(1), m(2), m(3)]
+    };
+    match fill {
+        ChartFill::None => {}
+        ChartFill::Solid { color } => ctx.out.push(Prim::Rect { x: b.x, y: b.y, w: b.w, h: b.h, fill: Some(argb(color)), stroke: None, radius: 0.0 }),
+        ChartFill::Radial { center, edge } => {
+            let (c, e) = (argb(center), argb(edge));
+            for k in 0..STEPS {
+                let t = k as f32 / STEPS as f32;
+                let (w, h) = (b.w * (1.0 - t), b.h * (1.0 - t));
+                let radius = if k == 0 { 0.0 } else { w.min(h) / 2.0 };
+                let x = b.x + (b.w - w) / 2.0;
+                let y = b.y + (b.h - h) / 2.0;
+                ctx.out.push(Prim::Rect { x, y, w, h, fill: Some(mix(e, c, t)), stroke: None, radius });
+            }
+        }
+        ChartFill::Linear { from, to, angle } => {
+            let (f, t2) = (argb(from), argb(to));
+            let a = angle.to_radians();
+            // Bands across the gradient's main direction: top to bottom near 90°, else left to right.
+            let vertical = a.sin().abs() >= a.cos().abs();
+            let reverse = if vertical { a.sin() < 0.0 } else { a.cos() < 0.0 };
+            for k in 0..STEPS {
+                let t = (k as f32 + 0.5) / STEPS as f32;
+                let col = mix(f, t2, if reverse { 1.0 - t } else { t });
+                let band = if vertical {
+                    (b.x, b.y + b.h * k as f32 / STEPS as f32, b.w, b.h / STEPS as f32 + 0.5)
+                } else {
+                    (b.x + b.w * k as f32 / STEPS as f32, b.y, b.w / STEPS as f32 + 0.5, b.h)
+                };
+                ctx.out.push(Prim::Rect { x: band.0, y: band.1, w: band.2, h: band.3, fill: Some(col), stroke: None, radius: 0.0 });
+            }
+        }
+    }
+}
+
+/// CraftTools GC-U3: a manual layout's box (fractions of the chart) in a `w`×`h` chart.
+fn layout_box(f: [f32; 4], w: f32, h: f32) -> Option<Bx> {
+    let b = Bx { x: f[0] * w, y: f[1] * h, w: f[2] * w, h: f[3] * h };
+    b.ok().then_some(b)
 }
 
 #[cfg(test)]
@@ -221,21 +338,41 @@ pub fn render(chart: &Chart, data: &ChartData, w: f32, h: f32, m: &dyn Measure) 
         return vec![];
     }
     let data = sanitized(data);
-    let mut ctx = Ctx { out: Vec::new(), m };
-    ctx.out.push(Prim::Rect { x: 0.0, y: 0.0, w, h, fill: Some(WHITE), stroke: Some((GRID, 1.0)), radius: 0.0 });
+    let mut ctx = Ctx { out: Vec::new(), m, look: Look::of(chart) };
+    // CraftTools GC-U3: the chart area's own fill, else GridCraft's white with a grey border.
+    match chart.look.area {
+        Some(fill) => paint_fill(&mut ctx, fill, Bx { x: 0.0, y: 0.0, w, h }),
+        None => ctx.out.push(Prim::Rect { x: 0.0, y: 0.0, w, h, fill: Some(WHITE), stroke: Some((GRID, 1.0)), radius: 0.0 }),
+    }
     let pad = (w.min(h) * 0.04).clamp(2.0, 10.0);
     let mut area = Bx { x: pad, y: pad, w: w - 2.0 * pad, h: h - 2.0 * pad };
     if let Some(t) = chart_title(chart, &data) {
-        let size = TITLE_SIZE.min(h * 0.12).max(4.0);
+        let size = ctx.look.title_size.min(h * 0.12).max(4.0);
         let t = ctx.fit(&t, size, area.w);
-        ctx.text(w / 2.0, area.y, &t, size, TEXT, (HAlign::Center, VAlign::Top));
+        if !t.is_empty() {
+            let (color, bold) = (ctx.look.title_color, ctx.look.title_bold);
+            ctx.out.push(Prim::Text { x: w / 2.0, y: area.y, text: t, size, color, bold, align: HAlign::Center, valign: VAlign::Top, rotation: 0.0 });
+        }
         let used = size * 1.3 + 4.0;
         area.y += used;
         area.h -= used;
     }
     let entries = legend_entries(chart, &data);
     if !entries.is_empty() && area.ok() {
-        area = draw_legend(&mut ctx, &entries, chart.legend, area);
+        // CraftTools GC-U3: a legend with its own box is drawn there, as a column unless it is
+        // above or below the plot, and leaves the plot area alone.
+        match chart.look.legend_layout.and_then(|l| layout_box(l, w, h)) {
+            Some(lb) => {
+                ctx.look.legend_manual = true;
+                let pos = if matches!(chart.legend, LegendPos::Top | LegendPos::Bottom) { chart.legend } else { LegendPos::Left };
+                let _ = draw_legend(&mut ctx, &entries, pos, lb);
+            }
+            None => area = draw_legend(&mut ctx, &entries, chart.legend, area),
+        }
+    }
+    // CraftTools GC-U3: a plot area with its own box.
+    if let Some(pb) = chart.look.plot_layout.and_then(|l| layout_box(l, w, h)) {
+        area = pb;
     }
     if area.ok() && !data.series.is_empty() {
         draw_kind(&mut ctx, chart, &data, area);

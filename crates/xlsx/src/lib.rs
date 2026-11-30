@@ -13,6 +13,8 @@
 
 mod array_formula;
 mod chart;
+// CraftTools GC-U3: chart formatting.
+mod chart_look;
 mod chartex;
 mod controls;
 mod crypto;

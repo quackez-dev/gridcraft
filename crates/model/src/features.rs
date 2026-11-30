@@ -692,6 +692,85 @@ pub struct Chart {
     /// whenever the PivotTable is refreshed or its layout changes.
     #[serde(default)]
     pub pivot: Option<String>,
+    /// CraftTools GC-U3: the chart's own formatting from its file.
+    #[serde(default, skip_serializing_if = "ChartLook::is_empty")]
+    pub look: ChartLook,
+}
+
+/// CraftTools GC-U3: a chart's own formatting, read from its file so it looks as the spreadsheet
+/// application that made it draws it: the chart area's fill, text sizes and colours, what data
+/// labels show, a manual layout and slice colours. Colours are 0xAARRGGBB, theme colours already
+/// resolved. Empty (the default): GridCraft's own look.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ChartLook {
+    /// The chart area's fill.
+    pub area: Option<ChartFill>,
+    pub title: Option<ChartText>,
+    pub legend: Option<ChartText>,
+    /// Axis labels.
+    pub axis: Option<ChartText>,
+    /// Data labels.
+    pub labels: Option<ChartText>,
+    /// What data labels show; `None`: the value.
+    pub label_show: Option<LabelShow>,
+    /// Major gridlines.
+    pub gridline: Option<u32>,
+    /// Axis lines.
+    pub axis_line: Option<u32>,
+    /// The plot area's box, as fractions of the chart (x, y, width, height).
+    pub plot_layout: Option<[f32; 4]>,
+    /// The legend's box, as fractions of the chart (x, y, width, height).
+    pub legend_layout: Option<[f32; 4]>,
+    /// Pie and doughnut slice colours by point; 0: the default colour.
+    pub point_colors: Vec<u32>,
+}
+
+/// CraftTools GC-U3: a fill of a chart's area.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "camelCase")]
+pub enum ChartFill {
+    /// No fill: the cells show through.
+    None,
+    Solid { color: u32 },
+    /// From `from` to `to`; `angle` in degrees clockwise from left to right (90: top to bottom).
+    Linear { from: u32, to: u32, angle: f32 },
+    /// From `center` in the middle to `edge` at the border.
+    Radial { center: u32, edge: u32 },
+}
+
+/// CraftTools GC-U3: the text of a chart element; `None` fields keep GridCraft's.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ChartText {
+    /// Size in points.
+    pub size: Option<f32>,
+    pub bold: Option<bool>,
+    pub color: Option<u32>,
+}
+
+/// CraftTools GC-U3: what a data label shows.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct LabelShow {
+    pub value: bool,
+    pub percent: bool,
+    pub category: bool,
+    pub series: bool,
+}
+
+impl ChartLook {
+    /// Whether the file gave no formatting (GridCraft's own look).
+    pub fn is_empty(&self) -> bool {
+        *self == ChartLook::default()
+    }
+}
+
+impl LabelShow {
+    /// Whether the label shows anything.
+    pub fn any(&self) -> bool {
+        self.value || self.percent || self.category || self.series
+    }
 }
 
 /// Whether a series of kind `b` can be drawn in a chart of kind `a` without making it a combo:
@@ -1426,6 +1505,7 @@ mod series_kind_tests {
             source: None,
             by_rows: false,
             pivot: None,
+            look: Default::default(),
         }
     }
 
@@ -1589,6 +1669,7 @@ mod tests {
             source: None,
             by_rows: false,
             pivot: None,
+            look: Default::default(),
         };
         let mut json = serde_json::to_value(&chart).expect("serialize chart");
         json.as_object_mut().expect("chart object").remove("hole_size");

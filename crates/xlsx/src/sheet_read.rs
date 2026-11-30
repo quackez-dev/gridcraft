@@ -1126,6 +1126,7 @@ mod tests {
             legacy_formulas: vec![],
             pivot_charts: vec![],
             chart_budget: crate::chart::ChartReadBudget::new(),
+            theme_colors: gridcraft_model::Theme::default().colors,
         }
     }
 

@@ -58,6 +58,7 @@ fn chart(kind: ChartKind) -> Chart {
         source: None,
         by_rows: false,
         pivot: None,
+        look: Default::default(),
     }
 }
 
@@ -2117,4 +2118,53 @@ fn narrow_style_9_bars_retain_visible_fill() {
         assert_eq!(narrow_bars.len(), count, "Direct unmerged path must emit all {count} bars individually for {kind:?}");
         assert!(narrow_bars.iter().all(Option::is_none), "Narrow style 9 bars must omit the 1 px white outline: {narrow_bars:?}");
     }
+}
+
+
+/// CraftTools GC-U3: a chart's own formatting changes how it is drawn: its background, title,
+/// legend and percentage labels.
+#[test]
+fn a_formatted_pie_draws_its_background_title_and_percentages() {
+    use gridcraft_model::{ChartFill, ChartLook, ChartText, LabelShow};
+    let mut c = chart(ChartKind::Pie);
+    c.title = Some("Spending".into());
+    c.look = ChartLook {
+        area: Some(ChartFill::Radial { center: 0xFF59_5959, edge: 0xFF26_2626 }),
+        title: Some(ChartText { size: Some(16.0), bold: Some(true), color: Some(0xFFF2_F2F2) }),
+        labels: Some(ChartText { size: Some(14.0), bold: None, color: Some(0xFFFF_FFFF) }),
+        label_show: Some(LabelShow { percent: true, ..LabelShow::default() }),
+        legend_layout: Some([0.0, 0.6, 0.5, 0.4]),
+        plot_layout: Some([0.0, 0.1, 1.0, 0.5]),
+        ..ChartLook::default()
+    };
+    let data = ChartData {
+        categories: vec!["Rent".into(), "Food".into()],
+        series: vec![series("Spending", &[300.0, 100.0], [20, 96, 130, 255], ChartKind::Pie)],
+        ..ChartData::default()
+    };
+    let prims = render(&c, &data, 400.0, 400.0, &ApproxMeasure);
+    // The background is the gradient's edge colour first, never GridCraft's white.
+    match prims.first() {
+        Some(Prim::Rect { fill: Some(f), .. }) => assert_eq!(*f, [0x26, 0x26, 0x26, 0xFF]),
+        other => panic!("{other:?}"),
+    }
+    assert!(!prims.iter().any(|p| matches!(p, Prim::Rect { fill: Some([0xFF, 0xFF, 0xFF, 0xFF]), w, .. } if *w > 390.0)));
+    let title = prims.iter().find_map(|p| match p {
+        Prim::Text { text, size, color, bold, .. } if text == "Spending" => Some((*size, *color, *bold)),
+        _ => None,
+    });
+    assert_eq!(title, Some((16.0, [0xF2, 0xF2, 0xF2, 0xFF], true)));
+    let t = texts(&prims);
+    assert!(t.contains(&"75%") && t.contains(&"25%"), "{t:?}");
+    // The wedges sit in the plot area's own box (the top half), the legend in its box below.
+    for p in &prims {
+        if let Prim::Wedge { cy, r_outer, .. } = p {
+            assert!(cy + r_outer <= 0.6 * 400.0 + 0.5, "{p:?}");
+        }
+    }
+    let legend_y = prims.iter().find_map(|p| match p {
+        Prim::Text { text, y, .. } if text == "Rent" => Some(*y),
+        _ => None,
+    });
+    assert!(legend_y.is_some_and(|y| y >= 0.6 * 400.0), "{legend_y:?}");
 }

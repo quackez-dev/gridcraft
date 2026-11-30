@@ -6417,6 +6417,7 @@ fn a_multi_level_pivot_chart_draws_one_label_per_point_after_saves() {
         pivot: Some("Graph!PivotTable1".into()),
         first_slice_angle: 0,
         hole_size: 50,
+        look: Default::default(),
     });
     let labels = ["Ottawa", "Toronto", "Boston", "NYC"];
     for _ in 0..2 {

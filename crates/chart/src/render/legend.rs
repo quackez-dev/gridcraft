@@ -1,7 +1,7 @@
 use super::frame::Bx;
 use super::trend::supports_trendline;
 use super::{
-    Chart, ChartData, ChartKind, Ctx, DOWN, HAlign, LABEL_SIZE, MAX_CATS, MAX_SERIES, MAX_TRENDLINES, Prim, Rgba, TEXT, Theme, UP, VAlign, auto_name,
+    Chart, ChartData, ChartKind, Ctx, DOWN, HAlign, MAX_CATS, MAX_SERIES, MAX_TRENDLINES, Prim, Rgba, TEXT, Theme, UP, VAlign, auto_name,
     series_color,
 };
 use gridcraft_model::LegendPos;
@@ -97,7 +97,8 @@ pub(super) fn draw_swatch(ctx: &mut Ctx, sw: Swatch, x: f32, yc: f32, s: f32, co
 }
 
 pub(super) fn draw_legend(ctx: &mut Ctx, entries: &[(String, Rgba, Swatch)], pos: LegendPos, area: Bx) -> Bx {
-    let size = LABEL_SIZE;
+    // CraftTools GC-U3: the legend's text size and colour come from the chart's formatting.
+    let (size, color) = (ctx.look.legend_size, ctx.look.legend_color);
     let row_h = size * 1.6;
     let s = size * 0.8;
     let gap = 4.0;
@@ -135,7 +136,7 @@ pub(super) fn draw_legend(ctx: &mut Ctx, entries: &[(String, Rgba, Swatch)], pos
                         draw_swatch(ctx, e.2, x, yc, s, e.1);
                         let sx = swatch_w(e.2, s) + gap;
                         let t = ctx.fit(&e.0, size, (iw - sx).max(0.0) + 0.5);
-                        ctx.text(x + sx, yc, &t, size, TEXT, (HAlign::Left, VAlign::Middle));
+                        ctx.text(x + sx, yc, &t, size, color, (HAlign::Left, VAlign::Middle));
                     }
                     x += iw + spacing;
                 }
@@ -144,8 +145,9 @@ pub(super) fn draw_legend(ctx: &mut Ctx, entries: &[(String, Rgba, Swatch)], pos
             if pos == LegendPos::Bottom { Bx { h: area.h - used, ..area } } else { Bx { y: area.y + used, h: area.h - used, ..area } }
         }
         LegendPos::Left | LegendPos::Right => {
-            // Widest entry, capped at 35% of the area: once the cap is reached the rest cannot change it.
-            let cap = area.w * 0.35;
+            // Widest entry, capped at 35% of the area (all of a legend's own box): once the cap is
+            // reached the rest cannot change it.
+            let cap = if ctx.look.legend_manual { area.w } else { area.w * 0.35 };
             let mut colw = 0.0f32;
             for e in entries {
                 if colw >= cap {
@@ -164,7 +166,7 @@ pub(super) fn draw_legend(ctx: &mut Ctx, entries: &[(String, Rgba, Swatch)], pos
                 draw_swatch(ctx, e.2, x0, yc, s, e.1);
                 let sx = swatch_w(e.2, s) + gap;
                 let t = ctx.fit(&e.0, size, (colw - sx).max(0.0) + 0.5);
-                ctx.text(x0 + sx, yc, &t, size, TEXT, (HAlign::Left, VAlign::Middle));
+                ctx.text(x0 + sx, yc, &t, size, color, (HAlign::Left, VAlign::Middle));
             }
             let used = colw + 8.0;
             if pos == LegendPos::Right { Bx { w: area.w - used, ..area } } else { Bx { x: area.x + used, w: area.w - used, ..area } }
