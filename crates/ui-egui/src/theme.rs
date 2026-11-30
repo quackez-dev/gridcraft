@@ -345,6 +345,10 @@ pub fn apply(ctx: &egui::Context, dark: bool) {
         // thin. Glyphs sit on whole pixels (no sub-pixel binning), which keeps them sharp.
         v.text_options.color_transfer_function = egui::epaint::FontColorTransferFunction::Off;
         v.text_options.subpixel_binning = false;
+        // CraftTools GC-U1: subpixel (LCD) text, like ClearType: each glyph covers the red, green
+        // and blue stripes of a pixel on their own, for sharper text on an RGB screen (egui-wgpu
+        // with dual-source blending; grey text without it).
+        v.text_options.subpixel_text = true;
         v.panel_fill = t.window;
         v.window_fill = t.menu_bg;
         v.extreme_bg_color = t.input_bg;
