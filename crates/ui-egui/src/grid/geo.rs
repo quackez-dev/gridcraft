@@ -291,4 +291,13 @@ impl Geo {
         (self.fc > 0 && c.col >= self.fc && r.right() <= self.cells.left() + self.frozen_w)
             || (self.fr > 0 && c.row >= self.fr && r.bottom() <= self.cells.top() + self.frozen_h)
     }
+    /// CraftTools GC-U4: the screen area where an object anchored at cell `c` shows: past the
+    /// freeze line on each axis where `c` scrolls, so an object scrolled under the frozen rows or
+    /// columns goes behind them, as in Excel; the whole cell area on an axis where `c` is frozen
+    /// (the object does not scroll there).
+    pub fn object_pane(&self, c: CellRef) -> Rect {
+        let x0 = if self.fc > 0 && c.col >= self.fc { self.cells.left() + self.frozen_w } else { self.cells.left() };
+        let y0 = if self.fr > 0 && c.row >= self.fr { self.cells.top() + self.frozen_h } else { self.cells.top() };
+        Rect::from_min_max(pos2(x0, y0), self.cells.max)
+    }
 }

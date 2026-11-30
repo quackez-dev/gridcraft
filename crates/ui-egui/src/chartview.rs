@@ -279,6 +279,18 @@ pub(crate) fn anchor_rect(geo: &Geo, sh: &Sheet, a: &Anchor) -> Rect {
     Rect::from_min_size(pos2(x, y), vec2(a.width * geo.z, a.height.max(1.0) * geo.z))
 }
 
+/// CraftTools GC-U4: `p` limited to the pane where an object anchored at `a` shows
+/// ([`Geo::object_pane`]).
+fn pane_painter(p: &Painter, geo: &Geo, a: &Anchor) -> Painter {
+    p.with_clip_rect(geo.object_pane(a.cell).intersect(p.clip_rect()))
+}
+
+/// CraftTools GC-U4: whether `p` is in the pane where an object anchored at `a` shows, so an
+/// object hidden under the frozen rows or columns leaves the click to the cells there.
+fn in_pane(geo: &Geo, a: &Anchor, p: Pos2) -> bool {
+    geo.object_pane(a.cell).contains(p)
+}
+
 /// The shapes one floating object painted (indices into the painter's layer) and its logical
 /// rectangle, so a right-to-left sheet can move it as a whole instead of mirroring it.
 pub(crate) struct PaintedObject {
@@ -321,6 +333,8 @@ pub(crate) fn paint_objects(app: &SheetApp, p: &Painter, geo: &Geo, wb: &Arc<Wor
     // The grid paints the active workbook: its pictures are cached under it.
     let doc = app.session.active().map_or(0, |d| d.uid);
     for sp in &sh.shapes {
+        // CraftTools GC-U4: each object is drawn in its anchor cell's pane only.
+        let p = &pane_painter(p, geo, &sp.anchor);
         let r = anchor_rect(geo, sh, &sp.anchor);
         if !r.intersects(p.clip_rect()) {
             continue;
@@ -394,6 +408,7 @@ pub(crate) fn paint_objects(app: &SheetApp, p: &Painter, geo: &Geo, wb: &Arc<Wor
         done(start, r);
     }
     for im in &sh.images {
+        let p = &pane_painter(p, geo, &im.anchor); // CraftTools GC-U4
         let r = anchor_rect(geo, sh, &im.anchor);
         if !r.intersects(p.clip_rect()) {
             continue;
@@ -407,6 +422,7 @@ pub(crate) fn paint_objects(app: &SheetApp, p: &Painter, geo: &Geo, wb: &Arc<Wor
         done(start, r);
     }
     for (ci, ch) in sh.charts.iter().enumerate() {
+        let p = &pane_painter(p, geo, &ch.anchor); // CraftTools GC-U4
         let r = anchor_rect(geo, sh, &ch.anchor);
         if !r.intersects(p.clip_rect()) {
             continue;
@@ -423,6 +439,7 @@ pub(crate) fn paint_objects(app: &SheetApp, p: &Painter, geo: &Geo, wb: &Arc<Wor
     // Form controls sit above every other object.
     let hover = p.ctx().input(|i| i.pointer.hover_pos()).map(|h| geo.mirror_pos(h)).filter(|h| geo.in_cells(*h));
     for c in &sh.controls {
+        let p = &pane_painter(p, geo, &c.anchor); // CraftTools GC-U4
         let r = anchor_rect(geo, sh, &c.anchor);
         // A slider's value shows beside it while it is dragged.
         if !r.expand(24.0).intersects(p.clip_rect()) {
@@ -440,7 +457,9 @@ pub(crate) fn paint_objects(app: &SheetApp, p: &Painter, geo: &Geo, wb: &Arc<Wor
     {
         let start = p.add(egui::Shape::Noop);
         let (deg, rotates, resizes) = frame_of(sh, o);
-        crate::frame::paint(p, r, deg, rotates, resizes);
+        // CraftTools GC-U4: the frame stays in its object's pane too.
+        let fp = sh.object_anchor(o).map_or_else(|| p.clone(), |a| pane_painter(p, geo, &a));
+        crate::frame::paint(&fp, r, deg, rotates, resizes);
         done(start, r);
     }
     painted
@@ -482,6 +501,7 @@ pub fn slicer_layout(rect: Rect, z: f32, n: usize, columns: u32) -> SlicerLayout
 fn paint_slicers(p: &Painter, geo: &Geo, wb: &Workbook, si: usize, sh: &Sheet) {
     let tk = theme::Tokens::get(p.ctx());
     for sl in &sh.slicers {
+        let p = &pane_painter(p, geo, &sl.anchor); // CraftTools GC-U4
         let r = anchor_rect(geo, sh, &sl.anchor);
         if !r.intersects(p.clip_rect()) {
             continue;
@@ -530,7 +550,7 @@ pub fn slicer_click(geo: &Geo, sh: &Sheet, wb: &Workbook, si: usize, p: Pos2) ->
     }
     for sl in sh.slicers.iter().rev() {
         let r = anchor_rect(geo, sh, &sl.anchor);
-        if !r.contains(p) {
+        if !r.contains(p) || !in_pane(geo, &sl.anchor, p) {
             continue;
         }
         let items = gridcraft_engine::cmd::slicer::slicer_items(wb, si, sl);
@@ -653,6 +673,10 @@ pub fn selected_handle(app: &SheetApp, geo: &Geo, sh: &Sheet, p: Pos2) -> Option
         return None;
     }
     let o = app.selected_object?;
+    // CraftTools GC-U4: not on an object hidden under the frozen panes.
+    if !sh.object_anchor(o).is_some_and(|a| in_pane(geo, &a, p)) {
+        return None;
+    }
     let r = object_rect(geo, sh, o)?;
     let (deg, _, resizes) = frame_of(sh, o);
     if !resizes {
@@ -667,6 +691,10 @@ pub fn selected_rotate(app: &SheetApp, geo: &Geo, sh: &Sheet, p: Pos2) -> Option
         return None;
     }
     let o = app.selected_object?;
+    // CraftTools GC-U4: not on an object hidden under the frozen panes.
+    if !sh.object_anchor(o).is_some_and(|a| in_pane(geo, &a, p)) {
+        return None;
+    }
     let r = object_rect(geo, sh, o)?;
     let (deg, rotates, _) = frame_of(sh, o);
     (rotates && matches!(crate::frame::grab_at(r, deg, true, p), Some(crate::frame::Grab::Rotate))).then_some((o, r))
@@ -679,33 +707,34 @@ pub fn hit(app: &SheetApp, geo: &Geo, sh: &Sheet, p: Pos2) -> Option<(ObjRef, Re
     if !geo.cells.contains(p) || app.session.active().is_some_and(|d| objects_hidden(&d.wb)) {
         return None;
     }
+    // CraftTools GC-U4: an object hidden under the frozen panes is not hit.
     for c in sh.controls.iter().rev() {
         let r = anchor_rect(geo, sh, &c.anchor);
-        if r.contains(p) {
+        if r.contains(p) && in_pane(geo, &c.anchor, p) {
             return Some((ObjRef::new(ObjKind::Control, c.id), r));
         }
     }
     for sl in sh.slicers.iter().rev() {
         let r = anchor_rect(geo, sh, &sl.anchor);
-        if r.contains(p) {
+        if r.contains(p) && in_pane(geo, &sl.anchor, p) {
             return Some((ObjRef::new(ObjKind::Slicer, sl.id), r));
         }
     }
     for ch in sh.charts.iter().rev() {
         let r = anchor_rect(geo, sh, &ch.anchor);
-        if r.expand(4.0).contains(p) {
+        if r.expand(4.0).contains(p) && in_pane(geo, &ch.anchor, p) {
             return Some((ObjRef::new(ObjKind::Chart, ch.id), r));
         }
     }
     for im in sh.images.iter().rev() {
         let r = anchor_rect(geo, sh, &im.anchor);
-        if r.contains(p) {
+        if r.contains(p) && in_pane(geo, &im.anchor, p) {
             return Some((ObjRef::new(ObjKind::Image, im.id), r));
         }
     }
     for s in sh.shapes.iter().rev() {
         let r = anchor_rect(geo, sh, &s.anchor);
-        if r.expand(3.0).contains(crate::frame::turn(p, r.center(), -s.rotation)) {
+        if r.expand(3.0).contains(crate::frame::turn(p, r.center(), -s.rotation)) && in_pane(geo, &s.anchor, p) {
             let kind = if s.kind == ShapeKind::Equation { ObjKind::Equation } else { ObjKind::Shape };
             return Some((ObjRef::new(kind, s.id), r));
         }

@@ -1,3 +1,24 @@
+/// CraftTools GC-U4: an object anchored in the scrolling part, scrolled under the frozen columns,
+/// shows only past the freeze line (as in Excel); one anchored in the frozen part is not cut.
+#[test]
+fn objects_scrolled_under_the_frozen_panes_stay_behind_them() {
+    use egui::{Rect, pos2, vec2};
+    use gridcraft_engine::core::CellRef;
+    let mut sh = gridcraft_engine::model::Sheet::new("S");
+    sh.freeze = Some((2, 2));
+    // Scrolled right so that columns C:E lie under the frozen columns A:B.
+    let scroll = vec2(3.0 * sh.default_col_width + 8.0, 0.0);
+    let geo = crate::grid::Geo::new(&sh, Rect::from_min_size(pos2(0.0, 0.0), vec2(800.0, 600.0)), scroll);
+    let split_x = geo.cells.left() + geo.frozen_w;
+    let under = CellRef::new(5, 3); // D6
+    let cell = geo.cell_rect(&sh, under);
+    assert!(cell.right() < split_x, "D6 lies under the frozen columns: {cell:?}, split at {split_x}");
+    let pane = geo.object_pane(under);
+    assert!(pane.left() >= split_x && !pane.intersects(cell), "{pane:?}");
+    let frozen = geo.object_pane(CellRef::new(0, 0));
+    assert!(frozen.contains(pos2(geo.cells.left() + 1.0, geo.cells.top() + 1.0)), "{frozen:?}");
+}
+
 #[test]
 fn editor_matches_the_cell_while_the_text_fits() {
     use super::editor_width;
