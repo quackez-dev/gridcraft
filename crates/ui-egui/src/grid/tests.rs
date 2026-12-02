@@ -557,7 +557,7 @@ fn kept_sheet_geometry_and_cf_statistics_follow_every_change() {
 /// heavier, and of two equally heavy lines the darker, whichever of the two cells has it.
 #[test]
 fn a_shared_edge_shows_the_heavier_then_the_darker_line() {
-    use super::cell_paint::{Side, gives_way};
+    use super::cell_paint::{Edge, Side, gives_way};
     let black = BorderLine { style: BorderStyle::Thin, color: Color::Theme(1, 0) };
     let grey = BorderLine { style: BorderStyle::Thin, color: Color::Theme(2, -100) };
     let medium_grey = BorderLine { style: BorderStyle::Medium, color: Color::Theme(2, -100) };
@@ -581,7 +581,8 @@ fn a_shared_edge_shows_the_heavier_then_the_darker_line() {
         let up = CellRef::new(0, col);
         let down = CellRef::new(1, col);
         let (bottom, top) = (pairs[col as usize].0, pairs[col as usize].1);
-        (!gives_way(&wb, 0, sh, &mut cf, up, Side::Bottom, &bottom), !gives_way(&wb, 0, sh, &mut cf, down, Side::Top, &top))
+        let edge = |cell, side| Edge { cell, side, rows: (0, 9), cols: (0, 9) };
+        (!gives_way(&wb, 0, sh, &mut cf, edge(up, Side::Bottom), &bottom), !gives_way(&wb, 0, sh, &mut cf, edge(down, Side::Top), &top))
     };
     // The darker of two thin lines, from the cell above or from the cell below.
     assert_eq!(shown(0), (true, false));
@@ -590,6 +591,10 @@ fn a_shared_edge_shows_the_heavier_then_the_darker_line() {
     assert_eq!(shown(2), (false, true));
     // A line alone stays.
     assert!(shown(3).0);
+    // A neighbour this pane doesn't draw (scrolled out, across the freeze line) leaves the line.
+    // (The third column's thin black bottom gives way to the medium grey top below it, when drawn.)
+    let below_out = Edge { cell: CellRef::new(0, 2), side: Side::Bottom, rows: (0, 0), cols: (0, 9) };
+    assert!(!gives_way(&wb, 0, sh, &mut cf, below_out, &black));
 }
 
 /// CraftTools GC-U6: an open dropdown list highlights the cell's value, and the arrow keys and

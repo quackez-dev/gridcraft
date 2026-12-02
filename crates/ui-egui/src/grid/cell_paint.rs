@@ -215,10 +215,10 @@ pub(super) fn merged_edges(wb: &Workbook, si: usize, sh: &Sheet, geo: &Geo, area
         let top = look(wb, si, sh, tc, cf).0.style.borders.top;
         let bottom = look(wb, si, sh, bc, cf).0.style.borders.bottom;
         // CraftTools GC-U5: an edge the neighbouring cell draws heavier or darker is left to it.
-        if !gives_way(wb, si, sh, cf, tc, Side::Top, &top) {
+        if !gives_way(wb, si, sh, cf, Edge { cell: tc, side: Side::Top, rows, cols }, &top) {
             out.push((top, [pos2(x0, rect.top()), pos2(x1, rect.top())]));
         }
-        if !gives_way(wb, si, sh, cf, bc, Side::Bottom, &bottom) {
+        if !gives_way(wb, si, sh, cf, Edge { cell: bc, side: Side::Bottom, rows, cols }, &bottom) {
             out.push((bottom, [pos2(x0, rect.bottom()), pos2(x1, rect.bottom())]));
         }
     }
@@ -232,10 +232,10 @@ pub(super) fn merged_edges(wb: &Workbook, si: usize, sh: &Sheet, geo: &Geo, area
         let left = look(wb, si, sh, lc, cf).0.style.borders.left;
         let right = look(wb, si, sh, rc, cf).0.style.borders.right;
         // CraftTools GC-U5: as above.
-        if !gives_way(wb, si, sh, cf, lc, Side::Left, &left) {
+        if !gives_way(wb, si, sh, cf, Edge { cell: lc, side: Side::Left, rows, cols }, &left) {
             out.push((left, [pos2(rect.left(), y0), pos2(rect.left(), y1)]));
         }
-        if !gives_way(wb, si, sh, cf, rc, Side::Right, &right) {
+        if !gives_way(wb, si, sh, cf, Edge { cell: rc, side: Side::Right, rows, cols }, &right) {
             out.push((right, [pos2(rect.right(), y0), pos2(rect.right(), y1)]));
         }
     }
@@ -251,23 +251,40 @@ pub(super) enum Side {
     Right,
 }
 
-/// CraftTools GC-U5: whether `line`, on `side` of cell `c`, gives way to the line the neighbouring
-/// cell has on the same edge. A file can give an edge a line on both of its cells, and Excel draws
-/// one: the heavier, and of two equally heavy lines the darker (a thin black bottom over a thin
-/// light grey top on the cell below). Each cell drew its own, the later one on top. Equal lines
-/// are both drawn, the same.
-pub(super) fn gives_way(wb: &Workbook, si: usize, sh: &Sheet, cf: &mut CfCache, c: CellRef, side: Side, line: &BorderLine) -> bool {
+/// CraftTools GC-U5: one side of a cell, in a pane that draws the rows and columns `rows` and
+/// `cols` (first and last, inclusive).
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Edge {
+    pub(super) cell: CellRef,
+    pub(super) side: Side,
+    pub(super) rows: (u32, u32),
+    pub(super) cols: (u32, u32),
+}
+
+/// CraftTools GC-U5: whether `line`, on the side `e` of its cell, gives way to the line the
+/// neighbouring cell has on the same edge. A file can give an edge a line on both of its cells, and
+/// Excel draws one: the heavier, and of two equally heavy lines the darker (a thin black bottom
+/// over a thin light grey top on the cell below). Each cell drew its own, the later one on top.
+/// Equal lines are both drawn, the same. A neighbour the pane doesn't draw (hidden, scrolled out of
+/// view, across the freeze line) doesn't take the edge: its line would be drawn nowhere.
+pub(super) fn gives_way(wb: &Workbook, si: usize, sh: &Sheet, cf: &mut CfCache, e: Edge, line: &BorderLine) -> bool {
     if line.is_none() {
         return false;
     }
+    let (c, side) = (e.cell, e.side);
     let n = match side {
         Side::Top => c.row.checked_sub(1).map(|r| CellRef::new(r, c.col)),
         Side::Bottom => c.row.checked_add(1).filter(|&r| r < MAX_ROWS).map(|r| CellRef::new(r, c.col)),
         Side::Left => c.col.checked_sub(1).map(|k| CellRef::new(c.row, k)),
         Side::Right => c.col.checked_add(1).filter(|&k| k < MAX_COLS).map(|k| CellRef::new(c.row, k)),
     };
-    // A hidden neighbour draws nothing: the line stays.
-    let Some(n) = n.filter(|n| sh.row_height(n.row) > 0.0 && sh.col_width(n.col) > 0.0) else { return false };
+    let drawn = |n: &CellRef| {
+        (e.rows.0..=e.rows.1).contains(&n.row)
+            && (e.cols.0..=e.cols.1).contains(&n.col)
+            && sh.row_height(n.row) > 0.0
+            && sh.col_width(n.col) > 0.0
+    };
+    let Some(n) = n.filter(drawn) else { return false };
     let b = look(wb, si, sh, n, cf).0.style.borders;
     let other = match side {
         Side::Top => b.bottom,

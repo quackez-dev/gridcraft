@@ -1,6 +1,6 @@
 use super::active_row::paint_active_row;
 use super::cell_paint::{
-    Look, MergedArea, Side, cell_job, cell_text_y, center_across_end, col32, display_text, galley_baseline_bounds, gives_way, look, merged_edges,
+    Edge, Look, MergedArea, Side, cell_job, cell_text_y, center_across_end, col32, display_text, galley_baseline_bounds, gives_way, look, merged_edges,
     paint_border, paint_cell_galley, paint_cf_icon, painted_halign, rotated_text_pos, shrink_font, wrapped_cell_text_y,
 };
 use super::geo::Geo;
@@ -598,7 +598,7 @@ fn paint_borders(q: &mut QuadrantPaint<'_>, looks: &[(CellRef, Rect, Look, Optio
             ]
             .into_iter()
             // CraftTools GC-U5: an edge the neighbouring cell draws heavier or darker is left to it.
-            .filter(|(line, _, side)| !gives_way(wb, si, sh, cf, *c, *side, line))
+            .filter(|(line, _, side)| !gives_way(wb, si, sh, cf, Edge { cell: *c, side: *side, rows: (r0, r1), cols: (c0, c1) }, line))
             .map(|(line, pts, _)| (line, pts))
             .collect(),
         };
