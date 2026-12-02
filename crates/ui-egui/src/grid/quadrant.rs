@@ -1,7 +1,7 @@
 use super::active_row::paint_active_row;
 use super::cell_paint::{
-    Look, MergedArea, cell_job, cell_text_y, center_across_end, col32, display_text, galley_baseline_bounds, look, merged_edges, paint_border,
-    paint_cell_galley, paint_cf_icon, painted_halign, rotated_text_pos, shrink_font, wrapped_cell_text_y,
+    Look, MergedArea, Side, cell_job, cell_text_y, center_across_end, col32, display_text, galley_baseline_bounds, gives_way, look, merged_edges,
+    paint_border, paint_cell_galley, paint_cf_icon, painted_halign, rotated_text_pos, shrink_font, wrapped_cell_text_y,
 };
 use super::geo::Geo;
 use super::tables::{filter_button_rect, paint_filter_button};
@@ -590,12 +590,17 @@ fn paint_borders(q: &mut QuadrantPaint<'_>, looks: &[(CellRef, Rect, Look, Optio
             // right edge on the last column's cells and the bottom edge on the last row's), so each
             // edge is drawn cell by cell from the cell it belongs to.
             Some(m) => merged_edges(wb, si, sh, geo, MergedArea { m: *m, rect: *rect, rows: (r0, r1), cols: (c0, c1) }, cf),
-            None => vec![
-                (b.top, [rect.left_top(), rect.right_top()]),
-                (b.bottom, [rect.left_bottom(), rect.right_bottom()]),
-                (b.left, [rect.left_top(), rect.left_bottom()]),
-                (b.right, [rect.right_top(), rect.right_bottom()]),
-            ],
+            None => [
+                (b.top, [rect.left_top(), rect.right_top()], Side::Top),
+                (b.bottom, [rect.left_bottom(), rect.right_bottom()], Side::Bottom),
+                (b.left, [rect.left_top(), rect.left_bottom()], Side::Left),
+                (b.right, [rect.right_top(), rect.right_bottom()], Side::Right),
+            ]
+            .into_iter()
+            // CraftTools GC-U5: an edge the neighbouring cell draws heavier or darker is left to it.
+            .filter(|(line, _, side)| !gives_way(wb, si, sh, cf, *c, *side, line))
+            .map(|(line, pts, _)| (line, pts))
+            .collect(),
         };
         for (line, pts) in edges {
             if line.is_none() {

@@ -1,6 +1,6 @@
 use super::geo::Geo;
 use super::{
-    BorderLine, BorderStyle, CellRef, CfCache, CfLook, Color, Color32, FontId, HAlign, MAX_COLS, Painter, PatternType, Pos2, RangeRef, Rect, Sheet,
+    BorderLine, BorderStyle, CellRef, CfCache, CfLook, Color, Color32, FontId, HAlign, MAX_COLS, MAX_ROWS, Painter, PatternType, Pos2, RangeRef, Rect, Sheet,
     Stroke, Style, Underline, VAlign, Value, Workbook, pos2, theme, vec2,
 };
 
@@ -211,10 +211,16 @@ pub(super) fn merged_edges(wb: &Workbook, si: usize, sh: &Sheet, geo: &Geo, area
             continue;
         }
         let (x0, x1) = (geo.x(sh, col), geo.x_end(sh, col));
-        let top = look(wb, si, sh, CellRef::new(m.start.row, col), cf).0.style.borders.top;
-        let bottom = look(wb, si, sh, CellRef::new(m.end.row, col), cf).0.style.borders.bottom;
-        out.push((top, [pos2(x0, rect.top()), pos2(x1, rect.top())]));
-        out.push((bottom, [pos2(x0, rect.bottom()), pos2(x1, rect.bottom())]));
+        let (tc, bc) = (CellRef::new(m.start.row, col), CellRef::new(m.end.row, col));
+        let top = look(wb, si, sh, tc, cf).0.style.borders.top;
+        let bottom = look(wb, si, sh, bc, cf).0.style.borders.bottom;
+        // CraftTools GC-U5: an edge the neighbouring cell draws heavier or darker is left to it.
+        if !gives_way(wb, si, sh, cf, tc, Side::Top, &top) {
+            out.push((top, [pos2(x0, rect.top()), pos2(x1, rect.top())]));
+        }
+        if !gives_way(wb, si, sh, cf, bc, Side::Bottom, &bottom) {
+            out.push((bottom, [pos2(x0, rect.bottom()), pos2(x1, rect.bottom())]));
+        }
     }
     let (rs, re) = (m.start.row.max(rows.0), m.end.row.min(rows.1));
     for row in rs..=re {
@@ -222,12 +228,62 @@ pub(super) fn merged_edges(wb: &Workbook, si: usize, sh: &Sheet, geo: &Geo, area
             continue;
         }
         let (y0, y1) = (geo.y(sh, row), geo.y_end(sh, row));
-        let left = look(wb, si, sh, CellRef::new(row, m.start.col), cf).0.style.borders.left;
-        let right = look(wb, si, sh, CellRef::new(row, m.end.col), cf).0.style.borders.right;
-        out.push((left, [pos2(rect.left(), y0), pos2(rect.left(), y1)]));
-        out.push((right, [pos2(rect.right(), y0), pos2(rect.right(), y1)]));
+        let (lc, rc) = (CellRef::new(row, m.start.col), CellRef::new(row, m.end.col));
+        let left = look(wb, si, sh, lc, cf).0.style.borders.left;
+        let right = look(wb, si, sh, rc, cf).0.style.borders.right;
+        // CraftTools GC-U5: as above.
+        if !gives_way(wb, si, sh, cf, lc, Side::Left, &left) {
+            out.push((left, [pos2(rect.left(), y0), pos2(rect.left(), y1)]));
+        }
+        if !gives_way(wb, si, sh, cf, rc, Side::Right, &right) {
+            out.push((right, [pos2(rect.right(), y0), pos2(rect.right(), y1)]));
+        }
     }
     out
+}
+
+/// CraftTools GC-U5: the side of a cell a border line is on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Side {
+    Top,
+    Bottom,
+    Left,
+    Right,
+}
+
+/// CraftTools GC-U5: whether `line`, on `side` of cell `c`, gives way to the line the neighbouring
+/// cell has on the same edge. A file can give an edge a line on both of its cells, and Excel draws
+/// one: the heavier, and of two equally heavy lines the darker (a thin black bottom over a thin
+/// light grey top on the cell below). Each cell drew its own, the later one on top. Equal lines
+/// are both drawn, the same.
+pub(super) fn gives_way(wb: &Workbook, si: usize, sh: &Sheet, cf: &mut CfCache, c: CellRef, side: Side, line: &BorderLine) -> bool {
+    if line.is_none() {
+        return false;
+    }
+    let n = match side {
+        Side::Top => c.row.checked_sub(1).map(|r| CellRef::new(r, c.col)),
+        Side::Bottom => c.row.checked_add(1).filter(|&r| r < MAX_ROWS).map(|r| CellRef::new(r, c.col)),
+        Side::Left => c.col.checked_sub(1).map(|k| CellRef::new(c.row, k)),
+        Side::Right => c.col.checked_add(1).filter(|&k| k < MAX_COLS).map(|k| CellRef::new(c.row, k)),
+    };
+    // A hidden neighbour draws nothing: the line stays.
+    let Some(n) = n.filter(|n| sh.row_height(n.row) > 0.0 && sh.col_width(n.col) > 0.0) else { return false };
+    let b = look(wb, si, sh, n, cf).0.style.borders;
+    let other = match side {
+        Side::Top => b.bottom,
+        Side::Bottom => b.top,
+        Side::Left => b.right,
+        Side::Right => b.left,
+    };
+    if other.is_none() {
+        return false;
+    }
+    let (mine, theirs) = (line.style.width(), other.style.width());
+    if mine != theirs {
+        return theirs > mine;
+    }
+    let luma = |c: Color32| 299 * u32::from(c.r()) + 587 * u32::from(c.g()) + 114 * u32::from(c.b());
+    luma(col32(other.color, wb, Color32::BLACK)) < luma(col32(line.color, wb, Color32::BLACK))
 }
 
 /// One cell's text as a layout job, wrapped at `wrap` (`f32::INFINITY`: one line). `slant` draws it

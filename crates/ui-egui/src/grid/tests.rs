@@ -551,3 +551,42 @@ fn kept_sheet_geometry_and_cf_statistics_follow_every_change() {
     assert!(!Arc::ptr_eq(&kept(&app).0, &ri));
     check_cf(&mut app);
 }
+
+/// CraftTools GC-U5: an edge given a line on both of its cells shows one line, as in Excel: the
+/// heavier, and of two equally heavy lines the darker, whichever of the two cells has it.
+#[test]
+fn a_shared_edge_shows_the_heavier_then_the_darker_line() {
+    use super::cell_paint::{Side, gives_way};
+    let black = BorderLine { style: BorderStyle::Thin, color: Color::Theme(1, 0) };
+    let grey = BorderLine { style: BorderStyle::Thin, color: Color::Theme(2, -100) };
+    let medium_grey = BorderLine { style: BorderStyle::Medium, color: Color::Theme(2, -100) };
+    let none = BorderLine::default();
+    let mut wb = Workbook::new();
+    // Each column: the first row's bottom line, then the second row's top line.
+    let pairs = [(black, grey), (grey, black), (black, medium_grey), (black, none)];
+    for (col, (bottom, top)) in pairs.into_iter().enumerate() {
+        let mut above = Style::default();
+        above.borders.bottom = bottom;
+        let mut below = Style::default();
+        below.borders.top = top;
+        let (a, b) = (wb.styles.intern(above), wb.styles.intern(below));
+        let sh = wb.sheet_mut(0).unwrap();
+        sh.set_style(CellRef::new(0, col as u32), a);
+        sh.set_style(CellRef::new(1, col as u32), b);
+    }
+    let sh = wb.sheet(0).unwrap();
+    let mut cf = CfCache::new();
+    let mut shown = |col: u32| {
+        let up = CellRef::new(0, col);
+        let down = CellRef::new(1, col);
+        let (bottom, top) = (pairs[col as usize].0, pairs[col as usize].1);
+        (!gives_way(&wb, 0, sh, &mut cf, up, Side::Bottom, &bottom), !gives_way(&wb, 0, sh, &mut cf, down, Side::Top, &top))
+    };
+    // The darker of two thin lines, from the cell above or from the cell below.
+    assert_eq!(shown(0), (true, false));
+    assert_eq!(shown(1), (false, true));
+    // A heavier line, even a lighter one.
+    assert_eq!(shown(2), (false, true));
+    // A line alone stays.
+    assert!(shown(3).0);
+}
