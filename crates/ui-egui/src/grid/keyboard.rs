@@ -24,7 +24,8 @@ fn keyboard_elsewhere(app: &SheetApp, ctx: &egui::Context, resp: &egui::Response
         || app.message.is_some()
         || app.grid.filter_menu.is_some()
         || app.grid.fill_menu.is_some()
-        // CraftTools GC-U6: an open dropdown list takes the arrows, Enter and Tab (as in Excel).
+        // CraftTools GC-U6: an open dropdown list takes the keyboard (its arrows, Enter and Tab, as in
+        // Excel; the grid's other keys wait until it closes).
         || app.grid.list_picker.is_some()
         || matches!(app.grid.drag, Drag::Fill { menu: true, .. })
         || app.macros.question.is_some()
