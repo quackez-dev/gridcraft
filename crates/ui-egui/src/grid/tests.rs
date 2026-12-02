@@ -62,9 +62,10 @@ use super::*;
 
 #[test]
 fn list_picker_fits_up_to_eight_rows_then_scrolls() {
+    // CraftTools GC-U6: up to 12 rows (Excel 365 showed a 12-entry list whole), touching.
     assert_eq!(list_picker_height(5, 18.0, 3.0), 5.0 * 18.0 + 4.0 * 3.0);
-    assert_eq!(list_picker_height(8, 18.0, 3.0), 8.0 * 18.0 + 7.0 * 3.0);
-    assert_eq!(list_picker_height(30, 18.0, 3.0), list_picker_height(8, 18.0, 3.0));
+    assert_eq!(list_picker_height(12, 18.0, 0.0), 12.0 * 18.0);
+    assert_eq!(list_picker_height(30, 18.0, 3.0), list_picker_height(12, 18.0, 3.0));
     assert_eq!(list_picker_height(0, 18.0, 3.0), 18.0);
 }
 
@@ -589,4 +590,55 @@ fn a_shared_edge_shows_the_heavier_then_the_darker_line() {
     assert_eq!(shown(2), (false, true));
     // A line alone stays.
     assert!(shown(3).0);
+}
+
+/// CraftTools GC-U6: an open dropdown list highlights the cell's value, and the arrow keys and
+/// Enter work in the list, as in Excel: the highlight moves, Enter picks it, and the active cell
+/// stays where it was.
+#[test]
+fn an_open_dropdown_list_takes_the_arrows_and_enter() {
+    use gridcraft_engine::core::CellRef;
+    let mut session = gridcraft_engine::Session::new();
+    session.new_workbook();
+    let mut app = crate::SheetApp::new(session, Default::default());
+    app.run("data.validation", json!({"range": "A1", "type": "list", "formula1": "\"one,two,three\""})).unwrap();
+    app.run("cell.set", json!({"cell": "A1", "input": "two"})).unwrap();
+    app.run("selection.set", json!({"range": "A1"})).unwrap();
+    let ctx = egui::Context::default();
+    crate::framework::install_headless(&ctx);
+    let screen = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(1200.0, 800.0));
+    let frame = |app: &mut crate::SheetApp, keys: &[egui::Key]| {
+        let events = keys
+            .iter()
+            .map(|&key| egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE })
+            .collect();
+        let input = egui::RawInput { screen_rect: Some(screen), events, ..Default::default() };
+        let mut out = ctx.run_ui(input, |ui| super::show(app, ui));
+        out.textures_delta.clear();
+    };
+    let a1 = CellRef::new(0, 0);
+    frame(&mut app, &[]);
+    app.grid.list_picker = Some(a1);
+    frame(&mut app, &[]);
+    frame(&mut app, &[]);
+    let highlight = |app: &crate::SheetApp| app.grid.list_picker_cursor.and_then(|k| k.index);
+    assert_eq!(highlight(&app), Some(1), "the cell's value is highlighted when the list opens");
+    frame(&mut app, &[egui::Key::ArrowDown]);
+    assert_eq!(highlight(&app), Some(2));
+    assert_eq!(app.session.active().unwrap().selection.active, a1, "the arrow moved the highlight, not the active cell");
+    frame(&mut app, &[egui::Key::Enter]);
+    assert!(app.grid.list_picker.is_none());
+    let d = app.session.active().unwrap();
+    assert_eq!(d.wb.sheet(0).unwrap().value(a1), gridcraft_engine::core::Value::from("three"));
+    assert_eq!(d.selection.active, a1);
+}
+
+#[test]
+fn list_step_stays_within_the_entries() {
+    use super::editor::list_step;
+    assert_eq!(list_step(None, 1, 3), Some(0));
+    assert_eq!(list_step(Some(2), 1, 3), Some(2));
+    assert_eq!(list_step(Some(1), -5, 3), Some(0));
+    assert_eq!(list_step(Some(0), 12, 3), Some(2));
+    assert_eq!(list_step(None, 1, 0), None);
 }

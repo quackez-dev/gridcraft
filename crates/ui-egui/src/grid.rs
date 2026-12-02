@@ -296,6 +296,19 @@ pub struct ListPickerItems {
     pub source: gridcraft_engine::cmd::data::ListSource,
 }
 
+/// CraftTools GC-U6: the open dropdown list's highlighted entry and first row in view, kept while
+/// it stays open on `cell`.
+#[derive(Clone, Copy, Debug)]
+pub struct ListPickerCursor {
+    pub(crate) cell: CellRef,
+    pub(crate) index: Option<usize>,
+    pub(crate) top: usize,
+    /// Scroll so the highlighted entry is in view (it moved by key, or the list opened).
+    pub(crate) reveal: bool,
+    /// The width of the longest of the first entries, measured once when the list opens.
+    pub(crate) text_width: f32,
+}
+
 #[derive(Default)]
 pub struct GridState {
     /// The active sheet's line positions and outlines, kept with a weak reference to the sheet
@@ -359,6 +372,8 @@ pub struct GridState {
     /// The open dropdown's entries, read once for the workbook, sheet and cell they came from, so
     /// an open list doesn't read its source again every frame.
     pub list_picker_items: Option<ListPickerItems>,
+    /// CraftTools GC-U6: the open dropdown's highlight, moved by the arrow keys.
+    pub list_picker_cursor: Option<ListPickerCursor>,
     /// Open task pane: comments, watch, selection, formatChart.
     pub pane: Option<String>,
     /// Ink stroke being drawn (sheet points).

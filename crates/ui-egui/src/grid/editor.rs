@@ -102,8 +102,9 @@ pub fn validation_arrow(sh: &Sheet, geo: &Geo, c: CellRef) -> Option<Rect> {
     Some(Rect::from_min_size(pos2(r.right() + 1.0, r.bottom() - s), vec2(s, s)))
 }
 
-/// Rows the list-validation dropdown shows before it scrolls (Excel shows 8).
-const LIST_PICKER_MAX_ROWS: usize = 8;
+/// Rows the list-validation dropdown shows before it scrolls. CraftTools GC-U6: 12, as many as
+/// Excel 365 showed for a 12-entry list with no scroll bar (it was 8).
+const LIST_PICKER_MAX_ROWS: usize = 12;
 
 const LIST_PICKER_ROW_H: f32 = 18.0;
 
@@ -227,7 +228,61 @@ pub(super) fn list_picker_height(n: usize, row_h: f32, gap: f32) -> f32 {
     rows * row_h + (rows - 1.0) * gap
 }
 
+/// CraftTools GC-U6: the dropdown list as Excel draws it, in both themes (the cells are white in
+/// both): a white list with a dark grey outline, black entries, the highlighted one on light grey.
+const LIST_PICKER_BG: Color32 = Color32::WHITE;
+const LIST_PICKER_OUTLINE: Color32 = Color32::from_gray(0x64);
+const LIST_PICKER_HIGHLIGHT: Color32 = Color32::from_gray(0xD9);
+const LIST_PICKER_TEXT: Color32 = Color32::BLACK;
+
+/// CraftTools GC-U6: the list's outline and margin, on each side.
+const LIST_PICKER_EDGE: f32 = 2.0;
+
+/// CraftTools GC-U6: the entry `step` rows from `index` (the first one when none is highlighted),
+/// kept within the `n` entries.
+pub(super) fn list_step(index: Option<usize>, step: isize, n: usize) -> Option<usize> {
+    let last = n.checked_sub(1)?;
+    Some(match index {
+        Some(i) => i.saturating_add_signed(step).min(last),
+        None => 0,
+    })
+}
+
+/// CraftTools GC-U6: the keys an open dropdown list takes, as in Excel: the arrows, Page Up/Down,
+/// Home and End move the highlight, Enter or Tab picks the highlighted entry, Alt+Up closes the
+/// list (Escape too, through [`popup_dismissed`]). Returns whether to pick, and whether to close.
+/// egui's key matching ignores an extra Alt: Alt+Up and Alt+Down are taken first.
+fn list_keys(ctx: &egui::Context, cur: &mut super::ListPickerCursor, n: usize, page: usize) -> (bool, bool) {
+    use egui::{Key, Modifiers};
+    let page = page.max(1) as isize;
+    ctx.input_mut(|i| {
+        let none = Modifiers::NONE;
+        let close = i.consume_key(Modifiers::ALT, Key::ArrowUp);
+        i.consume_key(Modifiers::ALT, Key::ArrowDown);
+        let moves = [(Key::ArrowDown, 1), (Key::ArrowUp, -1), (Key::PageDown, page), (Key::PageUp, -page)];
+        for (key, step) in moves {
+            for _ in 0..i.count_and_consume_key(none, key) {
+                cur.index = list_step(cur.index, step, n);
+                cur.reveal = true;
+            }
+        }
+        if i.consume_key(none, Key::Home) {
+            cur.index = list_step(Some(0), 0, n);
+            cur.reveal = true;
+        }
+        if i.consume_key(none, Key::End) {
+            cur.index = list_step(Some(usize::MAX), 0, n);
+            cur.reveal = true;
+        }
+        let pick = i.consume_key(none, Key::Enter) | i.consume_key(none, Key::Tab);
+        (pick, close)
+    })
+}
+
 /// Draws the validation list popup, choosing above/below and left/right placement for RTL, and applies the clicked item with `cell.set`.
+/// CraftTools GC-U6: drawn like Excel's (one line per entry, white, the highlight on light grey),
+/// under the cell and its arrow, with the cell's value highlighted when it opens; while it is open
+/// the keyboard moves the highlight instead of the active cell ([`list_keys`]).
 pub(super) fn list_picker(app: &mut SheetApp, ui: &mut egui::Ui, geo: &Geo, was_open: bool) {
     let Some(c) = app.grid.list_picker else { return };
     // An edit shows its own searched list; two lists would stack.
@@ -257,17 +312,53 @@ pub(super) fn list_picker(app: &mut SheetApp, ui: &mut egui::Ui, geo: &Geo, was_
         }
     };
     let (items, truncated) = (&list.source.items, list.source.truncated);
-    let r = geo.cell_rect(sh, c);
-    // Fit the popup to its rows (up to LIST_PICKER_MAX_ROWS); without a minimum the scroll area collapses to its 64 px default.
-    let gap = ui.spacing().item_spacing.y;
-    // A row is as tall as its button really is, so the popup shows LIST_PICKER_MAX_ROWS of them.
-    let row_h = list_row_height(ui);
-    let height = list_picker_height(items.len(), row_h, gap);
-    let note = if truncated { row_h + gap } else { 0.0 };
+    let n = items.len();
+    let r = match sh.merge_at(c) {
+        Some(m) => geo.range_rect(sh, m),
+        None => geo.cell_rect(sh, c),
+    };
+    let font = egui::TextStyle::Body.resolve(ui.style());
+    // One line of text per entry, rows touching (no gap between them).
+    let row_h = (ui.text_style_height(&egui::TextStyle::Body) + 6.0).ceil();
+    let height = list_picker_height(n, row_h, 0.0);
+    let shown = n.clamp(1, LIST_PICKER_MAX_ROWS);
+    let note = if truncated { row_h } else { 0.0 };
+    // The highlight and the first row in view; the cell's own value is highlighted when it opens.
+    let mut cur = match app.grid.list_picker_cursor {
+        Some(k) if was_open && k.cell == c => k,
+        _ => {
+            let value = sh.value(c).to_text().unwrap_or_default();
+            let index = items.iter().position(|it| *it == value).or_else(|| {
+                let v = value.to_lowercase();
+                items.iter().position(|it| it.to_lowercase() == v)
+            });
+            let text_width = items
+                .iter()
+                .take(200)
+                .map(|t| ui.painter().layout_no_wrap(t.clone(), font.clone(), LIST_PICKER_TEXT).size().x)
+                .fold(0.0_f32, f32::max);
+            super::ListPickerCursor { cell: c, index, top: 0, reveal: true, text_width }
+        }
+    };
+    // The key that opened the list (Alt+Down) is not a move in it.
+    let (pick_key, close_key) = if was_open { list_keys(ui.ctx(), &mut cur, n, shown) } else { (false, false) };
+    if cur.reveal
+        && let Some(i) = cur.index
+    {
+        if i < cur.top {
+            cur.top = i;
+        } else if i >= cur.top + shown {
+            cur.top = i + 1 - shown;
+        }
+    }
+    let offset = std::mem::take(&mut cur.reveal).then_some(cur.top as f32 * row_h);
+    // As wide as the cell and its arrow, wider for a longer entry (within reason).
+    let span = validation_arrow(sh, geo, c).map_or(r.right(), |a| a.right()) - r.left();
+    let width = span.max((cur.text_width + 12.0).min(480.0));
     // Open below the cell, or above it when the rows would run past the bottom of the window (as Excel does).
     let screen = ui.ctx().content_rect();
-    let (outer, top_room) = (height + note + LIST_PICKER_CHROME, r.top() - height - note - LIST_PICKER_CHROME);
-    let above = r.bottom() + outer > screen.bottom() && top_room >= screen.top();
+    let outer = height + note + 2.0 * LIST_PICKER_EDGE;
+    let above = r.bottom() + outer > screen.bottom() && r.top() - outer >= screen.top();
     let (at, pivot) = match (above, geo.rtl) {
         (false, false) => (geo.mirror_pos(r.left_bottom()), Align2::LEFT_TOP),
         (false, true) => (geo.mirror_pos(r.left_bottom()), Align2::RIGHT_TOP),
@@ -275,27 +366,61 @@ pub(super) fn list_picker(app: &mut SheetApp, ui: &mut egui::Ui, geo: &Geo, was_
         (true, true) => (geo.mirror_pos(r.left_top()), Align2::RIGHT_BOTTOM),
     };
     let lang = crate::i18n::current(ui.ctx());
-    let mut close = false;
+    // The pointer highlights the entry under it only when it moves, so it doesn't undo the keys.
+    let moved = ui.ctx().input(|i| i.pointer.delta() != egui::Vec2::ZERO);
+    let mut pick = if pick_key { cur.index } else { None };
+    let mut top = None;
     let response = egui::Area::new(egui::Id::unique("dv_list")).fixed_pos(at).pivot(pivot).order(egui::Order::Foreground).show(ui.ctx(), |ui| {
-        egui::Frame::popup(ui.style()).inner_margin(2.0).show(ui, |ui| {
-            ui.set_min_width(r.width().max(100.0));
-            // Only the rows in view are drawn: a long list costs what eight rows cost.
-            egui::ScrollArea::vertical().max_height(height).min_scrolled_height(height).show_rows(ui, row_h, items.len(), |ui, rows| {
-                for it in rows.filter_map(|i| items.get(i)) {
-                    if list_row(ui, r.width().max(100.0), row_h, egui::Button::new(it.as_str()).frame_when_inactive(false)).clicked() {
-                        app.run_or_alert("cell.set", json!({"cell": c.a1(), "input": it}));
-                        close = true;
+        let frame = egui::Frame::NONE.fill(LIST_PICKER_BG).stroke(Stroke::new(1.0, LIST_PICKER_OUTLINE)).inner_margin(LIST_PICKER_EDGE - 1.0);
+        frame.show(ui, |ui| {
+            // A light scroll bar on the white list, whatever the theme; text keeps its rendering.
+            let text_options = ui.visuals().text_options;
+            *ui.visuals_mut() = egui::Visuals::light();
+            ui.visuals_mut().text_options = text_options;
+            ui.spacing_mut().item_spacing.y = 0.0;
+            ui.set_min_width(width);
+            ui.set_max_width(width);
+            let mut area = egui::ScrollArea::vertical().max_height(height).min_scrolled_height(height).auto_shrink([false, true]);
+            if let Some(y) = offset {
+                area = area.vertical_scroll_offset(y);
+            }
+            let out = area.show_rows(ui, row_h, n, |ui, rows| {
+                for row in rows {
+                    let Some(text) = items.get(row) else { continue };
+                    let (rect, resp) = ui.allocate_exact_size(vec2(width, row_h), egui::Sense::click());
+                    if moved && resp.hovered() {
+                        cur.index = Some(row);
+                    }
+                    let on = cur.index == Some(row);
+                    resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::ListBoxOption, true, on, text.as_str()));
+                    if on {
+                        ui.painter().rect_filled(rect, 0.0, LIST_PICKER_HIGHLIGHT);
+                    }
+                    let galley = ui.painter().layout_no_wrap(text.clone(), font.clone(), LIST_PICKER_TEXT);
+                    let pos = pos2(rect.left() + 4.0, rect.center().y - galley.size().y / 2.0);
+                    ui.painter().with_clip_rect(rect.intersect(ui.clip_rect())).galley(pos, galley, LIST_PICKER_TEXT);
+                    if resp.clicked() {
+                        pick = Some(row);
                     }
                 }
             });
+            top = Some((out.state.clamped_offset().y / row_h).floor().max(0.0) as usize);
             if truncated {
-                ui.weak(lang.tr(LIST_MORE_NOTE));
+                ui.label(egui::RichText::new(lang.tr(LIST_MORE_NOTE)).color(Color32::from_gray(0x60)));
             }
         });
     });
-    if close || popup_dismissed(&response.response, was_open) {
+    if let Some(top) = top {
+        cur.top = top;
+    }
+    if let Some(it) = pick.and_then(|i| items.get(i)) {
+        app.run_or_alert("cell.set", json!({"cell": c.a1(), "input": it}));
+    }
+    if pick_key || close_key || pick.is_some() || popup_dismissed(&response.response, was_open) {
         app.grid.list_picker = None;
+        app.grid.list_picker_cursor = None;
     } else {
         app.grid.list_picker_items = Some(list);
+        app.grid.list_picker_cursor = Some(cur);
     }
 }
