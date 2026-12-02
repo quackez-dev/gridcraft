@@ -829,7 +829,9 @@ pub fn evaluate_expr(wb: &Workbook, sheet: usize, at: CellRef, expr: &Expr) -> V
     let mut rng = 0x1234_5678_9ABC_DEF0u64;
     let mut host = PassHost::new(wb, &exprs, &mut rng, now_serial());
     let mut ev = Evaluator::new(&mut host, sheet, at);
-    ev.value(expr)
+    // CraftTools GC-U7: a formula evaluated out of a cell (a rule, Evaluate Formula) gives what the
+    // same formula in a cell gives: a final + or - that cancels out is zero.
+    ev.formula_value(expr)
 }
 
 /// What [`evaluate_bounded`] found: the formula's reference (not read), its value, or that it ran
