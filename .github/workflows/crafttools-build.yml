@@ -218,8 +218,8 @@ jobs:
           if-no-files-found: error
           retention-days: 1
 
-  # CraftTools: the unit tests of the crates our patches change (model, xlsx, engine, chart and the
-  # window's), on Linux, offline and with no network, beside the build: a failure here does not
+  # CraftTools: the unit tests of the crates our patches change (model, calc, xlsx, engine, chart and
+  # the window's), on Linux, offline and with no network, beside the build: a failure here does not
   # stop the installers, but the run fails and the report says so. Same inputs as the build.
   test:
     name: test (ubuntu-22.04)
@@ -294,4 +294,4 @@ jobs:
         run: |
           unshare --net --map-root-user -- \
             cargo test --locked --offline --lib \
-              -p gridcraft-model -p gridcraft-xlsx -p gridcraft-engine -p gridcraft-chart -p gridcraft-ui-egui
+              -p gridcraft-model -p gridcraft-calc -p gridcraft-xlsx -p gridcraft-engine -p gridcraft-chart -p gridcraft-ui-egui
