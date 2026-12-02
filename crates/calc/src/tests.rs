@@ -3297,3 +3297,23 @@ fn computed_criterion_that_reenters_itself_is_not_met() {
     t.set("B60", "=DCOUNT($F$2:$G$7,\"age\",N46:N47)");
     assert_eq!(t.num("B60"), 0.0);
 }
+
+/// CraftTools GC-U7: as in Excel, a formula whose last operation is a `+` or `-` that cancels out
+/// gives exactly zero (a balance computed from cents is not a tiny negative); a formula whose last
+/// operation is anything else keeps the remainder, and a small result that is not a cancellation
+/// stays as it is.
+#[test]
+fn a_final_sum_that_cancels_out_is_exactly_zero() {
+    let mut t = T::new();
+    t.set("A1", "0.5");
+    t.set("A2", "0.4");
+    t.set("A3", "0.1");
+    t.set("B1", "=A1-A2-A3");
+    t.set("B2", "=(0.5-0.4-0.1)");
+    t.set("B3", "=1*(A1-A2-A3)");
+    t.set("B4", "=1E-20-0");
+    assert_eq!(t.num("B1"), 0.0);
+    assert_eq!(t.num("B2"), 0.0);
+    assert_ne!(t.num("B3"), 0.0);
+    assert_eq!(t.num("B4"), 1e-20);
+}

@@ -165,6 +165,30 @@ pub(super) fn single(v: Value) -> Option<Value> {
 /// error for a result too large to hold, before the rest is built.
 pub(super) const MAX_CONCAT_ARRAY_BYTES: usize = 512 * 1024 * 1024;
 
+/// CraftTools GC-U7: a sum or difference this much smaller than its larger operand cancelled out
+/// past the 15 significant digits a cell keeps (a few units in the last place of the operands).
+const FINAL_SUM_ZERO: f64 = 1e-15;
+
+/// CraftTools GC-U7: `x op y` as the last operation of a cell's formula. As in Excel, when that
+/// last operation is a `+` or `-` of two numbers whose result cancels to within the last digits
+/// of its operands, the result is exactly zero: `=0.5-0.4-0.1` is 0 (while `=1*(0.5-0.4-0.1)`,
+/// whose last operation is `*`, keeps the tiny remainder), so a balance that should be zero is
+/// not a tiny negative that a "less than 0" rule paints red.
+pub fn final_sum_values(op: BinOp, x: &Value, y: &Value, sys: gridcraft_core::DateSystem) -> Value {
+    let v = binary_values(op, x, y, sys);
+    if let Value::Number(r) = v
+        && r != 0.0
+        && matches!(op, BinOp::Add | BinOp::Sub)
+        && !matches!(x, Value::Array(_))
+        && !matches!(y, Value::Array(_))
+        && let (Ok(a), Ok(b)) = (x.to_number_in(sys), y.to_number_in(sys))
+        && r.abs() < a.abs().max(b.abs()) * FINAL_SUM_ZERO
+    {
+        return Value::number(0.0);
+    }
+    v
+}
+
 pub fn binary_values(op: BinOp, x: &Value, y: &Value, sys: gridcraft_core::DateSystem) -> Value {
     if op == BinOp::Concat && (matches!(x, Value::Array(_)) || matches!(y, Value::Array(_))) {
         return concat_arrays(x, y, sys, MAX_CONCAT_ARRAY_BYTES);

@@ -19,7 +19,7 @@ mod reference_fns;
 mod special;
 
 use array::map_unary;
-pub use array::{binary_values, zip2};
+pub use array::{binary_values, final_sum_values, zip2};
 pub use format::r1c1_to_a1;
 pub use special::{SPECIAL_FUNCTIONS, is_known_function, precedents, resized_sum_range};
 
@@ -191,6 +191,10 @@ pub struct Evaluator<'h> {
     /// Computed criteria being evaluated, outermost first: one that is reached again from inside
     /// itself counts as not met instead of repeating its work at every level.
     active_criteria: Vec<(usize, CellRef)>,
+    /// CraftTools GC-U7: the expression about to be evaluated is the root `+` or `-` of a cell's
+    /// formula ([`Evaluator::formula_value`]); the binary operation that takes it applies
+    /// [`final_sum_values`] to its last step.
+    final_op: bool,
 }
 
 struct FnCtx<'a, 'h> {
@@ -245,6 +249,7 @@ impl Ctx for FnCtx<'_, '_> {
             work: self.ev.work,
             exhausted: false,
             active_criteria: std::mem::take(&mut self.ev.active_criteria),
+            final_op: false,
         };
         ev.active_criteria.push((area.sheet, at));
         let v = matches!(ev.value(&shifted).scalar().to_bool(), Ok(true));
@@ -289,6 +294,7 @@ impl<'h> Evaluator<'h> {
             work: EVAL_WORK,
             exhausted: false,
             active_criteria: Vec::new(),
+            final_op: false,
         }
     }
 
@@ -324,6 +330,20 @@ impl<'h> Evaluator<'h> {
             Value::Array(a) => self.spend(a.data.len() as u64),
             _ => self.spend(1),
         }
+    }
+
+    /// CraftTools GC-U7: a cell's formula evaluated to its value. As [`Evaluator::value`], except
+    /// that a formula whose last operation is a `+` or `-` (inside parentheses or not) gives
+    /// exactly zero when that operation cancels out ([`final_sum_values`]), as in Excel.
+    pub fn formula_value(&mut self, e: &Expr) -> Value {
+        let mut root = e;
+        while let Expr::Paren(inner) = root {
+            root = &**inner;
+        }
+        self.final_op = matches!(root, Expr::Binary(BinOp::Add | BinOp::Sub, _, _));
+        let v = self.value(e);
+        self.final_op = false;
+        v
     }
 
     /// Evaluates to a value (references are dereferenced; multi-cell → array).
@@ -740,6 +760,9 @@ impl<'h> Evaluator<'h> {
                 }
             }
             _ => {
+                // CraftTools GC-U7: taken before the operands run, so only the formula's root
+                // operation sees it.
+                let final_op = std::mem::take(&mut self.final_op);
                 // A long chain such as A1+A2+…+A500 nests to the left: fold it in a loop instead
                 // of one level of recursion per operator (past the depth limit it was an error).
                 let mut rest = vec![(op, b)];
@@ -753,7 +776,9 @@ impl<'h> Evaluator<'h> {
                 let mut acc = self.value(left);
                 while let Some((o, r)) = rest.pop() {
                     let y = self.value(r);
-                    acc = binary_values(o, &acc, &y, self.host.workbook().date_system);
+                    let sys = self.host.workbook().date_system;
+                    // CraftTools GC-U7: the root operation is popped last.
+                    acc = if final_op && rest.is_empty() { final_sum_values(o, &acc, &y, sys) } else { binary_values(o, &acc, &y, sys) };
                 }
                 Ev::V(acc)
             }
